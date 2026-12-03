@@ -61,7 +61,9 @@ El resultado es una bóveda de Obsidian normal que sigue siendo útil con o sin 
 
 <img src="assets/readme/install.svg" width="1200" height="420" alt="Instalación de claude-obsidian: una terminal agrega el marketplace dpratoo/segundo-cerebro e instala el plugin, el inventario se llena con las 15 skills y entran los 3 agentes. /claude-obsidian:wiki muestra primero una vista previa de la bóveda nueva y solo la crea cuando la apruebas. PULSA START." />
 
-Necesitas [Claude Code](https://claude.com/product/claude-code), Python 3.11 o superior y, para la parte visual, [Obsidian](https://obsidian.md). Instala el plugin con dos comandos:
+**¿Prefieres que tu asistente de IA lo instale todo?** Copia el prompt de [instalación guiada por IA](docs/instalacion-con-ia.md) y pégalo en Claude Code, Codex u otro agente de programación, en macOS, Windows o Linux. Instala lo necesario, crea tu bóveda, instala Obsidian y, si lo aceptas, la respalda en un repositorio privado de GitHub que se sincroniza solo. Solo tienes que responder "sí" o "no" e iniciar sesión en tus cuentas.
+
+Si prefieres hacerlo a mano: necesitas [Claude Code](https://claude.com/product/claude-code), Python 3.11 o superior y, para la parte visual, [Obsidian](https://obsidian.md). Instala el plugin con dos comandos:
 
 ```bash
 claude plugin marketplace add dpratoo/segundo-cerebro
@@ -105,7 +107,7 @@ Usa `--host opencode`, `--host gemini` o `--host zcode` de la misma manera. Curs
 <summary><b>Windows</b></summary>
 <br />
 
-En Windows, usa WSL para todo lo que escriba en la bóveda. Windows nativo puede inspeccionar y mostrar vistas previas, y se detiene con un error claro en lugar de escribir. La [guía de Windows y WSL](docs/windows-wsl.md) tiene los detalles.
+En Windows, usa WSL para todo lo que escriba en la bóveda. Windows nativo puede inspeccionar y mostrar vistas previas, y se detiene con un error claro en lugar de escribir. La [guía de Windows y WSL](docs/windows-wsl.md) tiene los detalles. La forma más sencilla es la [instalación guiada por IA](docs/instalacion-con-ia.md): prepara WSL por ti, sin que tengas que abrir Ubuntu, y deja la bóveda lista para usarla desde la pestaña Code de la app de escritorio de Claude.
 
 </details>
 

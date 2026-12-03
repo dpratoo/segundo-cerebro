@@ -12,6 +12,12 @@ detalle de la implementación de las versiones anteriores.
 - Traducción completa al español neutro: documentación, skills, agentes,
   plantillas de bóveda, imágenes del README y mensajes visibles del código. Se
   distribuye como `claude-obsidian@segundo-cerebro` desde https://github.com/dpratoo/segundo-cerebro.
+- Instalación guiada por IA ([docs/instalacion-con-ia.md](docs/instalacion-con-ia.md)):
+  un prompt para pegar en Claude Code, Codex u otro agente, en macOS, Windows o
+  Linux, que instala todo, crea la bóveda, instala Obsidian y, si lo aceptas, la
+  respalda en un repositorio privado de GitHub que se sincroniza solo. En Windows
+  la instalación usa WSL sin que tengas que tocarlo y deja la bóveda lista para la
+  pestaña Code de la app de escritorio de Claude.
 
 ## [3.0.1] - 2026-10-21
 
