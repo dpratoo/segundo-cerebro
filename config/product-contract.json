@@ -5,7 +5,7 @@
     "name": "claude-obsidian",
     "promise": "Build and maintain a local-first, source-cited, compounding Obsidian knowledge base through portable Agent Skills.",
     "non_promises": [
-      "Automatic transcript capture",
+      "Captura de transcripciones sin consentimiento explícito",
       "Automatic remote-model or cloud enrichment",
       "Destructive repair without explicit approval",
       "Guaranteed factual correctness without supporting evidence",
@@ -146,7 +146,7 @@
     "remote_egress": "explicit_consent",
     "session_context_injection": "explicit_environment_opt_in",
     "automatic_recovery_warning": "aggregate_status_only",
-    "transcript_capture": "disabled",
+    "transcript_capture": "explicit_opt_in",
     "source_payloads": "create_only_immutable",
     "destructive_repairs": "explicit_consent"
   },

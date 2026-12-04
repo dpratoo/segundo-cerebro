@@ -354,7 +354,7 @@ Sí. Las skills siguen el formato abierto Agent Skills. Claude Code recibe el pl
 
 **Requisitos.** Python 3.11 o superior, una versión actual de Claude Code para el plugin (u otro host de Agent Skills), Obsidian para la parte visual y Bash para los scripts de configuración. Git solo se necesita para el desarrollo o los puntos de control.
 
-**Límites.** No es un grabador automático de transcripciones, un servicio de sincronización en la nube ni un verificador de datos, y no reemplaza las copias de respaldo. Los PDF y las páginas web necesitan herramientas adicionales para obtener el texto completo.
+**Límites.** No es un servicio de sincronización en la nube ni un verificador de datos, y no reemplaza las copias de respaldo. Solo guarda tus conversaciones de Claude Code si activas la [autoingesta](docs/autoingesta.md), que está desactivada por defecto y necesita doble consentimiento. Los PDF y las páginas web necesitan herramientas adicionales para obtener el texto completo.
 
 **Desinstalación.** Quitar el plugin nunca elimina tu bóveda. Tus notas, fuentes y ajustes de Obsidian siguen siendo tuyos: `claude plugin uninstall claude-obsidian@segundo-cerebro`.
 

@@ -80,7 +80,9 @@ Enruta la intención del usuario sin ampliarla en silencio:
 
 La consulta es de solo lectura. La persistencia a partir de una consulta debe ser
 una operación de guardado explícita y con un alcance propio. Nunca captures una
-transcripción ni actualices la caché caliente solo porque terminó una sesión.
+transcripción ni actualices la caché caliente solo porque terminó una sesión,
+salvo en el modo autoingesta de `wiki-ingest`, que el usuario activa con doble
+consentimiento ([guía de autoingesta](../../docs/autoingesta.md)).
 
 ## Contrato de modificación
 

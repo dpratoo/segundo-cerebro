@@ -1,6 +1,10 @@
 # Vault-local runtime and recovery state may contain note text or source URLs.
 .vault-meta/
 
+# Conversaciones crudas de la autoingesta: pueden contener datos personales.
+# Las notas que se derivan de ellas en wiki/ sí se versionan.
+.raw/conversaciones/
+
 # Local MCP launch configuration may contain commands or credentials. Share a
 # reviewed `.mcp.example.json` instead of committing the live file.
 .mcp.json

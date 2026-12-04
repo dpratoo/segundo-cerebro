@@ -474,7 +474,7 @@ def _validate_product(repo_root: Path, document: dict[str, Any]) -> list[Error]:
         "local_first": True,
         "telemetry": "disabled",
         "remote_egress": "explicit_consent",
-        "transcript_capture": "disabled",
+        "transcript_capture": "explicit_opt_in",
         "source_payloads": "create_only_immutable",
         "destructive_repairs": "explicit_consent",
     }

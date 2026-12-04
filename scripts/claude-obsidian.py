@@ -29,6 +29,18 @@ if sys.argv[1:] == ["hook", "stop"]:
 
     force_utf8_stdio()
     raise SystemExit(emit_stop_status(plugin_root=PLUGIN_ROOT))
+if sys.argv[1:] == ["hook", "capture-session"]:
+    # Autoingesta: sin la llave de entorno, o dentro del propio ejecutor, sale
+    # antes de importar nada. Nunca carga la CLI completa ni el motor de
+    # transacciones y nunca escribe en stdout.
+    if (
+        os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA") != "1"
+        or os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR") == "1"
+    ):
+        raise SystemExit(0)
+    from claude_obsidian.autoingesta import capturar_desde_hook
+
+    raise SystemExit(capturar_desde_hook(sys.stdin, os.environ))
 
 from claude_obsidian.cli import main
 

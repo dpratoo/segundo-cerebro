@@ -74,6 +74,12 @@ de metadatos heredados de las fuentes sin procesar. Las reparaciones
 destructivas, la salida de red remota y las fusiones de investigación canónica
 requieren consentimiento explícito.
 
+La aprobación por política (`workflow apply --policy`) sustituye la revisión
+humana solo en la autoingesta: la usa el ejecutor en segundo plano con la
+política de `.vault-meta/autoingesta/politica.json` y el `approval_basis` que
+cita su SHA-256. En cualquier otro flujo, aplica con `--approved-plan-sha256`
+después de la revisión. Consulta [la guía de autoingesta](docs/autoingesta.md).
+
 ## Convenciones de la bóveda
 
 - `inbox/`: entrada visible de capturas; nunca se elimina de forma automática.
