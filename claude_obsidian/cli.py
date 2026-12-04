@@ -182,8 +182,22 @@ def command_doctor(args: argparse.Namespace) -> int:
             value for key, value in checks.items() if key != "mutation_lock_held"
         ),
     }
+    autoingesta = _doctor_autoingesta(root) if safe_metadata else None
+    if autoingesta is not None:
+        report["autoingesta"] = autoingesta
     _emit(report)
     return 0 if report["ok"] else 1
+
+
+def _doctor_autoingesta(root: Path) -> dict[str, Any] | None:
+    """Resumen de la autoingesta; se omite en silencio si no existe la carpeta."""
+
+    try:
+        from .autoingesta import resumen_doctor
+
+        return resumen_doctor(root)
+    except Exception:
+        return None
 
 
 def os_access_writable(path: Path) -> bool:
@@ -234,16 +248,30 @@ def command_transaction_inspect(args: argparse.Namespace) -> int:
 
 
 def command_workflow_inspect(args: argparse.Namespace) -> int:
-    from .workflow import inspect_workflow
-    report = inspect_workflow(_selection(args).root, args.bundle)
+    from .workflow import freeze_bundle, inspect_workflow
+    root = _selection(args).root
+    if args.policy is None:
+        report = inspect_workflow(root, args.bundle)
+        _emit(report)
+        return 0 if report['workflow_complete'] else 1
+    # Ensayo sin escritura: la misma decisión que tomaría `workflow apply --policy`.
+    from .autoingesta_politica import decision_politica
+    frozen = freeze_bundle(args.bundle)
+    report = inspect_workflow(root, frozen)
+    report['policy_decision'] = decision_politica(root, args.policy, frozen, report)
     _emit(report)
-    return 0 if report['workflow_complete'] else 1
+    return 0 if report['workflow_complete'] and report['policy_decision']['permitido'] else 1
 
 
 def command_workflow_apply(args: argparse.Namespace) -> int:
     from .workflow import apply_workflow
-    if not args.approved_plan_sha256:
-        raise TransactionValidationError('PLAN_APPROVAL_REQUIRED', 'workflow apply requires --approved-plan-sha256')
+    policy = getattr(args, 'policy', None)
+    if not args.approved_plan_sha256 and policy is None:
+        raise TransactionValidationError('PLAN_APPROVAL_REQUIRED', 'workflow apply requires --approved-plan-sha256 or --policy')
+    if policy is not None:
+        _emit(apply_workflow(_selection(args).root, args.bundle, policy_path=policy,
+                             timeout=args.timeout, stale_after=args.stale_after))
+        return 0
     _emit(apply_workflow(_selection(args).root, args.bundle,
                         approved_plan_sha256=args.approved_plan_sha256,
                         timeout=args.timeout, stale_after=args.stale_after))
@@ -295,6 +323,84 @@ def command_hook_session_start(args: argparse.Namespace) -> int:
 
 def command_hook_stop(args: argparse.Namespace) -> int:
     return emit_stop_status(plugin_root=PLUGIN_ROOT)
+
+
+def command_hook_capture_session(args: argparse.Namespace) -> int:
+    # Equivalente a la vía rápida de scripts/claude-obsidian.py: siempre 0 y sin salida.
+    if (
+        os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA") != "1"
+        or os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR") == "1"
+    ):
+        return 0
+    from .autoingesta import capturar_desde_hook
+
+    return capturar_desde_hook(sys.stdin, os.environ)
+
+
+def _autoingesta_errores(handler: Any) -> Any:
+    """Traduce ``AutoingestaError`` a ``ERR CODIGO: mensaje`` con salida 2."""
+
+    def envoltura(args: argparse.Namespace) -> int:
+        from .autoingesta import AutoingestaError
+
+        try:
+            return int(handler(args))
+        except AutoingestaError as exc:
+            print(f"ERR {exc.code}: {exc}", file=sys.stderr)
+            return 2
+
+    envoltura.__name__ = getattr(handler, "__name__", "autoingesta")
+    return envoltura
+
+
+def command_autoingesta_activar(args: argparse.Namespace) -> int:
+    from .autoingesta import activar
+
+    _require_write_platform()
+    root = _selection(args).root
+    _emit(activar(root, ejecutar_automaticamente=False if args.no_ejecutar else None))
+    return 0
+
+
+def command_autoingesta_desactivar(args: argparse.Namespace) -> int:
+    from .autoingesta import desactivar
+
+    _require_write_platform()
+    _emit(desactivar(_selection(args).root))
+    return 0
+
+
+def command_autoingesta_estado(args: argparse.Namespace) -> int:
+    from .autoingesta import estado
+
+    _emit(estado(_selection(args).root))
+    return 0
+
+
+def command_autoingesta_capturar(args: argparse.Namespace) -> int:
+    from .autoingesta import capturar_transcripcion
+
+    _require_write_platform()
+    root = _selection(args).root
+    _emit(capturar_transcripcion(root, args.transcripcion, args.session_id, args.evento, args.cwd))
+    return 0
+
+
+def command_autoingesta_ejecutar(args: argparse.Namespace) -> int:
+    from .autoingesta import ejecutar
+
+    _require_write_platform()
+    root = _selection(args).root
+    _emit(ejecutar(root, esperar=args.esperar, una_vez=args.una_vez))
+    return 0
+
+
+def command_autoingesta_reintentar(args: argparse.Namespace) -> int:
+    from .autoingesta import reintentar
+
+    _require_write_platform()
+    _emit(reintentar(_selection(args).root, args.id))
+    return 0
 
 
 def command_lint(args: argparse.Namespace) -> int:
@@ -1061,7 +1167,13 @@ def build_parser() -> argparse.ArgumentParser:
         if verb == 'apply':
             command.add_argument('--timeout', type=float, default=10.0)
             command.add_argument('--stale-after', type=float, default=3600.0)
-            _add_approval_argument(command)
+            approval = command.add_mutually_exclusive_group()
+            _add_approval_argument(approval)
+            approval.add_argument('--policy', type=Path, metavar='RUTA',
+                                  help='Política de autoingesta (politica.json) que aprueba el plan en lugar del hash revisado')
+        else:
+            command.add_argument('--policy', type=Path, metavar='RUTA',
+                                 help='Añade policy_decision al informe sin escribir nada')
         command.set_defaults(handler=handler)
 
     capacity = subcommands.add_parser('capacity', help='Inspecciona la capacidad de los registros canónicos o muestra una vista previa de la compactación de formato sin pérdida')
@@ -1090,6 +1202,52 @@ def build_parser() -> argparse.ArgumentParser:
     session_start.set_defaults(handler=command_hook_session_start)
     stop = hook_commands.add_parser("stop")
     stop.set_defaults(handler=command_hook_stop)
+    capture_session = hook_commands.add_parser("capture-session")
+    capture_session.set_defaults(handler=command_hook_capture_session)
+
+    autoingesta = subcommands.add_parser(
+        "autoingesta", help="Captura e ingesta automática de conversaciones de Claude Code (doble consentimiento)"
+    )
+    autoingesta_commands = autoingesta.add_subparsers(dest="autoingesta_command", required=True)
+    auto_activar = autoingesta_commands.add_parser(
+        "activar", help="Crea config.json y politica.json (sin sobrescribirlos) y habilita la bóveda"
+    )
+    _add_vault_argument(auto_activar)
+    auto_activar.add_argument(
+        "--no-ejecutar", action="store_true",
+        help="Solo captura: no lanza el ejecutor al terminar cada sesión",
+    )
+    auto_activar.set_defaults(handler=_autoingesta_errores(command_autoingesta_activar))
+    auto_desactivar = autoingesta_commands.add_parser("desactivar", help="Pone enabled en false")
+    _add_vault_argument(auto_desactivar)
+    auto_desactivar.set_defaults(handler=_autoingesta_errores(command_autoingesta_desactivar))
+    auto_estado = autoingesta_commands.add_parser(
+        "estado", help="Muestra conteos por estado, el último error, el ejecutor y la política"
+    )
+    _add_vault_argument(auto_estado)
+    auto_estado.set_defaults(handler=_autoingesta_errores(command_autoingesta_estado))
+    auto_capturar = autoingesta_commands.add_parser(
+        "capturar", help="Captura a mano una transcripción, por el mismo camino que el hook"
+    )
+    _add_vault_argument(auto_capturar)
+    auto_capturar.add_argument("--transcripcion", required=True, type=Path, metavar="RUTA")
+    auto_capturar.add_argument("--session-id", metavar="ID")
+    auto_capturar.add_argument("--evento", default="manual", choices=["manual", "SessionEnd", "PreCompact"])
+    auto_capturar.add_argument("--cwd", metavar="RUTA", help="Directorio de trabajo de la sesión")
+    auto_capturar.set_defaults(handler=_autoingesta_errores(command_autoingesta_capturar))
+    auto_ejecutar = autoingesta_commands.add_parser(
+        "ejecutar", help="Ingiere los elementos pendientes con el agente sin interfaz"
+    )
+    _add_vault_argument(auto_ejecutar)
+    auto_ejecutar.add_argument("--esperar", type=float, default=0.0, metavar="N")
+    auto_ejecutar.add_argument("--una-vez", action="store_true", help="Procesa un solo lote")
+    auto_ejecutar.set_defaults(handler=_autoingesta_errores(command_autoingesta_ejecutar))
+    auto_reintentar = autoingesta_commands.add_parser(
+        "reintentar", help="Devuelve elementos de fallido/ o revision/ a pendiente/"
+    )
+    _add_vault_argument(auto_reintentar)
+    auto_reintentar.add_argument("id", nargs="?", help="Identificador del elemento (24 hex)")
+    auto_reintentar.set_defaults(handler=_autoingesta_errores(command_autoingesta_reintentar))
 
     lint = subcommands.add_parser(
         "lint", help="Inspecciona de forma determinista una bóveda de Obsidian"

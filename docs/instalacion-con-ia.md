@@ -96,7 +96,9 @@ Al terminar debe ser cierto lo siguiente:
    en Windows), además de lo que esos instaladores oficiales descarguen por su
    cuenta.
 8. **No actives opciones extra** como `CLAUDE_OBSIDIAN_SESSION_CONTEXT=1`. Solo
-   menciónalas en el resumen final.
+   menciónalas en el resumen final. La única excepción es el guardado
+   automático de conversaciones del paso 6B, que solo se activa con mi "sí"
+   explícito a su propia pregunta.
 9. **Aprobaciones del agente.** Si tu interfaz (Claude Code, Codex, Antigravity u
    otro) me pide aprobar un comando, dime antes qué hace. Un bloqueo del sandbox
    no es un fallo: explícamelo y pídeme que lo apruebe. No me pidas activar modos
@@ -981,6 +983,91 @@ instalarlo y para abrir la bóveda en él.
    `Cmd+G` / `Ctrl+G` o el icono de la barra izquierda. Al principio verá pocas
    notas; crecerá a medida que ingiera documentos. Pregúntame si la veo.
 
+## Paso 6B. Guardado automático de conversaciones (opcional, solo Claude Code)
+
+Solo si mi agente diario es Claude Code (CLI, pestaña Code de la app o
+extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
+
+1. **Explicación y permiso.** Pregúntame, como una pregunta aparte, si quiero
+   que mis conversaciones con Claude Code se conviertan solas en notas de mi
+   bóveda. Explícame en palabras simples:
+   - Qué se guarda: al cerrar cada conversación, una copia en texto de lo que
+     escribí y de las respuestas (sin el contenido de los archivos ni de los
+     comandos), y Claude escribe con ella notas sobre decisiones, ideas,
+     personas, proyectos y tareas. Las conversaciones muy cortas no se guardan.
+   - Que antes de guardar se tachan las claves, contraseñas y números de
+     tarjeta reconocibles, pero no es infalible: no debo pegar secretos.
+   - Que cada conversación guardada consume una sesión de Claude en segundo
+     plano con mi cuenta, y que no se envía a ningún otro servicio.
+   - Que la copia de la conversación no se sube a GitHub, pero las notas sí.
+   - Cómo excluir algo: decir en la conversación "no guardes esta
+     conversación", o pedirte que excluyas un proyecto.
+   - Qué harás con este "sí": activar el guardado en la bóveda y agregar dos
+     variables en la configuración de Claude Code
+     (`~/.claude/settings.json`), con una copia de seguridad antes.
+   - Que una de esas variables, `CLAUDE_OBSIDIAN_VAULT`, convierte esta bóveda
+     en la bóveda por defecto de todas las skills del plugin en cualquier
+     proyecto: tiene prioridad sobre la configuración de cada carpeta. Si tengo
+     otras bóvedas (por ejemplo, una de trabajo y otra personal), pregúntame
+     antes de seguir cuál debe recibir las conversaciones.
+   Si digo que no, no lo menciones más, salvo en el resumen.
+2. **Windows.** Si mi agente diario corre dentro de WSL (rama 2C), haz todo
+   este paso dentro de Ubuntu, con las rutas de Ubuntu. Si es Claude Code para
+   Windows o la app de Claude en Windows (rama 2B), dime que esta función
+   todavía no funciona en esa combinación (el intermediario no le pasa las
+   variables al núcleo) y sáltate el paso.
+3. **Activar en la bóveda:**
+   ```bash
+   "<PY>" "<CORE>" autoingesta activar --vault "<BOVEDA>"
+   ```
+   Correcto si muestra `"enabled": true`. No vuelvas a crear ni editar
+   `politica.json` si ya existía. Mira también el campo `git` de la salida:
+   `activar` añade `.raw/conversaciones/` a `.git/info/exclude` cuando la
+   bóveda ya es un repositorio y su `.gitignore` no la incluía.
+   - `"estado": "ignorado"`, `"añadido"` o `"sin_git"`: correcto.
+   - `"estado": "git_no_estandar"`: añade tú la línea. Comprueba primero
+     `grep -qx '.raw/conversaciones/' "<BOVEDA>/.gitignore"`; si no aparece,
+     agrégala al archivo de exclusión de ese repositorio
+     (`git -C "<BOVEDA>" rev-parse --git-path info/exclude` te da la ruta).
+   - Si aparece `"versionadas": true`, Git ya guarda copias de conversaciones:
+     avísame y, con mi permiso, ejecuta
+     `git -C "<BOVEDA>" rm -r --cached .raw/conversaciones` antes de la
+     siguiente sincronización.
+   Haz esta comprobación aunque el paso 7 ya esté hecho: el paso 7 solo la
+   hace al configurar GitHub por primera vez.
+4. **Activar en Claude Code.** Crea en `INST` el archivo
+   `activar-autoingesta-env.py` del anexo D y ejecútalo con la ruta del
+   archivo de configuración (`${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json`,
+   con el valor literal) y `BOVEDA`:
+   ```bash
+   "<PY>" "<INST>/activar-autoingesta-env.py" "<ruta de settings.json>" "<BOVEDA>"
+   ```
+   Hace una copia con la fecha y la hora
+   (`settings.json.antes-autoingesta-<AAAAMMDD-HHMMSS>`), agrega
+   `CLAUDE_OBSIDIAN_AUTOINGESTA=1` y `CLAUDE_OBSIDIAN_VAULT` a la sección
+   `env` sin quitar nada y me dice dónde quedó la copia. Si responde `ERROR`,
+   no edites el archivo a mano: explícamelo (regla 11).
+5. **Comprueba `claude` y Python.** El guardado corre en segundo plano y
+   necesita encontrar `claude` y un Python 3.11 o superior en el PATH que ven
+   las apps. El hook usa `python3`; si es anterior a 3.11, el guardado busca
+   `python3.14`, `python3.13`, `python3.12` o `python3.11`. Comprueba lo mismo:
+   ```bash
+   zsh -lc 'command -v claude; python3 -c "import sys; print(sys.version_info >= (3, 11))"; command -v python3.14 python3.13 python3.12 python3.11'
+   ```
+   (en Linux o WSL, `bash -lc`). Es correcto si la segunda línea dice `True` o
+   si aparece al menos una ruta `python3.1x`. Si no, el guardado se quedaría
+   en espera sin avisar (`autoingesta estado` mostraría elementos pendientes):
+   vuelve al paso 2 para instalar Python 3.11 o superior y repite la
+   comprobación. Si `claude` no aparece, anota su ruta completa
+   (paso 3A.4) en `agente.comando` de
+   `"<BOVEDA>/.vault-meta/autoingesta/config.json"` (por ejemplo
+   `["/Users/<usuario>/.local/bin/claude", "-p"]`), con mi permiso y sin cambiar
+   nada más.
+6. **Verifica** con `"<PY>" "<CORE>" autoingesta estado --vault "<BOVEDA>"`:
+   debe mostrar `"enabled": true`. Empieza a funcionar en la próxima
+   conversación nueva de Claude Code. Detalles en
+   [la guía de autoingesta](autoingesta.md).
+
 ## Paso 7. Respaldo y sincronización en GitHub
 
 Este paso copia mi bóveda en un repositorio **privado** de mi cuenta de GitHub y
@@ -1102,7 +1189,8 @@ cambios que no existen.
    pueden contener claves, y los enlaces de Cursor y Windsurf solo sirven en
    esta computadora, así que no se suben.)
 7. **Revisar qué se subirá.** Comprueba que `"<BOVEDA>/.gitignore"` contiene las
-   líneas `.vault-meta/` y `.mcp.json` (`grep -x`). Si falta alguna, agrégala al
+   líneas `.vault-meta/`, `.mcp.json` y `.raw/conversaciones/` (`grep -x`). Si
+   falta alguna (pasa con bóvedas adoptadas, migradas o anteriores), agrégala al
    final de `"<BOVEDA>/.git/info/exclude"` (no edites el `.gitignore`). Busca
    archivos grandes y mide el total:
    ```bash
@@ -1391,6 +1479,12 @@ Escríbelo en español, corto y sin jerga:
    - "Ayúdame a organizar mi wiki" (`wiki`).
 7. **Opcional:** `CLAUDE_OBSIDIAN_SESSION_CONTEXT=1` hace que Claude Code lea
    un resumen de `wiki/hot.md` al empezar cada sesión. Solo si yo lo decido.
+   **Guardado automático de conversaciones** (paso 6B): si lo activé, que mis
+   conversaciones de Claude Code se convierten solas en notas unos minutos
+   después de cerrarlas; que para excluir una basta decir "no guardes esta
+   conversación"; que para ver cómo va pido "muéstrame el estado de la
+   autoingesta"; y que para apagarlo pido "desactiva la autoingesta". Si no lo
+   activé, que puedo pedirlo cuando quiera.
 8. **Si algo falla:** abrir el agente en la bóveda y pedir "ejecuta doctor en mi
    bóveda y explícame el resultado". Si sigue fallando, copiar el mensaje de
    error y enviarlo a la persona de la consultora que me dio este texto. En
@@ -2088,6 +2182,55 @@ with open(temporal, "w", encoding="utf-8") as archivo:
     json.dump(datos, archivo)
 os.replace(temporal, config)
 print("OK", clave, ruta)
+```
+
+**`activar-autoingesta-env.py`** (macOS, Linux y WSL; paso 6B.4): agrega las
+dos variables de la autoingesta a la sección `env` de la configuración de
+Claude Code, con copia de seguridad y sin quitar nada.
+
+```python
+#!/usr/bin/env python3
+"""Uso: activar-autoingesta-env.py <ruta de settings.json> <ruta de la boveda>"""
+import json
+import os
+import shutil
+import sys
+import time
+
+config, boveda = sys.argv[1], sys.argv[2]
+datos = {}
+if os.path.exists(config):
+    with open(config, encoding="utf-8") as archivo:
+        try:
+            datos = json.load(archivo)
+        except ValueError:
+            sys.exit("ERROR: settings.json no es JSON valido; no lo toco")
+if not isinstance(datos, dict) or not isinstance(datos.setdefault("env", {}), dict):
+    sys.exit("ERROR: settings.json tiene un formato inesperado; no lo toco")
+entorno = datos["env"]
+previa = entorno.get("CLAUDE_OBSIDIAN_VAULT")
+if previa not in (None, boveda):
+    sys.exit("ERROR: CLAUDE_OBSIDIAN_VAULT ya apunta a otra boveda: " + str(previa))
+if entorno.get("CLAUDE_OBSIDIAN_AUTOINGESTA") == "1" and previa == boveda:
+    print("OK: ya estaba activado")
+    sys.exit(0)
+if os.path.exists(config):
+    copia = config + ".antes-autoingesta-" + time.strftime("%Y%m%d-%H%M%S")
+    while os.path.exists(copia):
+        copia += "-otra"
+    shutil.copy2(config, copia)
+    print("Copia de seguridad:", copia)
+entorno["CLAUDE_OBSIDIAN_AUTOINGESTA"] = "1"
+entorno["CLAUDE_OBSIDIAN_VAULT"] = boveda
+os.makedirs(os.path.dirname(config), exist_ok=True)
+temporal = config + ".tmp"
+with open(temporal, "w", encoding="utf-8") as archivo:
+    json.dump(datos, archivo, indent=2, ensure_ascii=False)
+    archivo.write("\n")
+if os.path.exists(config):
+    shutil.copymode(config, temporal)
+os.replace(temporal, config)
+print("OK", config)
 ```
 
 **`probar-bloqueo.py`** (Windows, se ejecuta dentro de Ubuntu; paso 4.1):

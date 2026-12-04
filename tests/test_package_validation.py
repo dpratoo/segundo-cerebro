@@ -292,6 +292,42 @@ class PackageValidationTests(unittest.TestCase):
             path.write_text(initial + '\n```bash\npython3 "$CORE" workflow apply "$BUNDLE" --vault "$VAULT" --approved-plan-sha256 "$HASH"\n```\n')
             self.assertNotIn('unapproved_apply_example', {x['code'] for x in validate_package(root)['findings']})
 
+    def test_workflow_apply_examples_accept_autoingest_policy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, frontmatter='---\nname: sample\ndescription: Sample.\n---')
+            path = root / 'skills/sample/SKILL.md'
+            initial = path.read_text()
+            codes = lambda: {x['code'] for x in validate_package(root)['findings']}
+            # La política puede ir en la misma línea o en una de las dos siguientes.
+            path.write_text(initial + '\n```bash\npython3 "$CORE" workflow apply "$BUNDLE" --vault "$VAULT" --policy "$POLITICA"\n```\n')
+            self.assertNotIn('unapproved_apply_example', codes())
+            path.write_text(initial + '\n```bash\npython3 "$CORE" workflow apply "$BUNDLE" \\\n  --vault "$VAULT" \\\n  --policy "$POLITICA"\n```\n')
+            self.assertNotIn('unapproved_apply_example', codes())
+            # Fuera de la ventana de tres líneas sigue faltando la aprobación.
+            path.write_text(initial + '\n```bash\npython3 "$CORE" workflow apply "$BUNDLE" \\\n  --vault "$VAULT" \\\n  --timeout 5 \\\n  --policy "$POLITICA"\n```\n')
+            self.assertIn('unapproved_apply_example', codes())
+            # transaction apply no admite --policy.
+            path.write_text(initial + '\n```bash\npython3 "$CORE" transaction apply "$BUNDLE" --policy "$POLITICA"\n```\n')
+            self.assertIn('unapproved_apply_example', codes())
+            # Un prefijo parecido no cuenta como política.
+            path.write_text(initial + '\n```bash\npython3 "$CORE" workflow apply "$BUNDLE" --policy-file "$X"\n```\n')
+            self.assertIn('unapproved_apply_example', codes())
+
+    def test_session_end_hook_event_is_allowed(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self.fixture(root, frontmatter="---\nname: sample\ndescription: Sample.\n---")
+            (root / "hooks" / "hooks.json").write_text(
+                json.dumps({"hooks": {
+                    "SessionEnd": [{"hooks": [{"type": "command", "command": "true"}]}],
+                    "PreCompact": [{"hooks": [{"type": "command", "command": "true"}]}],
+                }}),
+                encoding="utf-8",
+            )
+            codes = {item["code"] for item in validate_package(root)["findings"]}
+            self.assertNotIn("unknown_hook_event", codes)
+
     def test_marketplace_manifest_requires_a_distribution_clean_root(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

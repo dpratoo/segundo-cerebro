@@ -72,6 +72,7 @@ _RESERVED_WRITE_PATHS = {
     ".vault-meta/mutation.lock",
     ".vault-meta/locks",
     ".vault-meta/capture",
+    ".vault-meta/autoingesta",
     ".vault-meta/chunks",
     ".vault-meta/bm25",
     ".vault-meta/orchestration",

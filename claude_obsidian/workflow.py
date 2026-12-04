@@ -11,7 +11,7 @@ import re
 import urllib.parse
 from datetime import date
 from pathlib import Path, PurePosixPath
-from typing import Any, Iterator, Mapping
+from typing import Any, Iterable, Iterator, Mapping
 from .hook_adapter import MAX_CONTEXT_BYTES
 from .json_utils import strict_json_loads
 from .lint_engine import _parse_frontmatter, _yaml_scalar
@@ -251,6 +251,21 @@ def _links_to(text: str, page: str, catalog: str,
     return bool(candidates & wikilinks) or bool({page, page.removesuffix('.md')} & resolved)
 
 
+def selected_page_candidates(writes: Iterable[str], catalogs: Iterable[str]) -> tuple[list[str], list[str]]:
+    """Return (candidates, selected) wiki pages a named workflow treats as selected notes.
+
+    Candidates are wiki Markdown writes other than the coupled files, catalogs
+    and ``wiki/meta/``; selected ones also use a canonical visible path. Shared
+    by ``inspect_workflow`` and the autoingest policy so both judge the same set.
+    """
+    catalog_set = set(catalogs)
+    candidates = [p for p in writes if p.startswith('wiki/') and p.endswith('.md')
+                  and p not in {'wiki/hot.md', 'wiki/log.md', 'wiki/overview.md'} and p not in catalog_set
+                  and not p.startswith('wiki/meta/')]
+    selected = [p for p in candidates if is_canonical_visible_wiki_markdown(p)]
+    return candidates, selected
+
+
 def inspect_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path | str, *, _completed_plan: dict[str, Any] | None = None) -> dict[str, Any]:
     frozen = freeze_bundle(bundle_or_path)
     storage = inspect_bundle(vault, frozen) if _completed_plan is None else _completed_plan
@@ -331,10 +346,7 @@ def inspect_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path
                     ) from exc
                 if previous and not _log_preserves_history(previous, _body(log), entry):
                     fail('LOG_HISTORY_NOT_PRESERVED', 'wiki/log.md', 'add the new entry above every existing entry and keep the existing log lines unchanged')
-        candidates = [p for p in writes if p.startswith('wiki/') and p.endswith('.md')
-                   and p not in {'wiki/hot.md', 'wiki/log.md', 'wiki/overview.md'} and p not in catalogs
-                   and not p.startswith('wiki/meta/')]
-        selected = [p for p in candidates if is_canonical_visible_wiki_markdown(p)]
+        candidates, selected = selected_page_candidates(writes, catalogs)
         for page in candidates:
             if page not in selected:
                 fail('INVALID_SELECTED_NOTE', page, 'selected canonical notes must use visible wiki Markdown paths')
@@ -363,8 +375,18 @@ def inspect_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path
             'operation_id': storage['operation_id']}
 
 
-def apply_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path | str, *, approved_plan_sha256: str, **kwargs: Any) -> dict[str, Any]:
-    if not approved_plan_sha256:
+def apply_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path | str, *,
+                   approved_plan_sha256: str | None = None, policy_path: Path | str | None = None,
+                   **kwargs: Any) -> dict[str, Any]:
+    """Apply a complete workflow approved by a reviewed plan hash or by an autoingest policy.
+
+    Exactly one approval is accepted. With ``policy_path`` the policy judges the
+    inspected plan and its own ``approval_sha256`` is passed to the engine, which
+    rechecks it under the mutation lock, so the evaluated plan is the applied one.
+    """
+    if approved_plan_sha256 and policy_path:
+        raise TransactionValidationError('PLAN_APPROVAL_CONFLICT', 'workflow apply accepts either an approval hash or a policy, not both')
+    if not approved_plan_sha256 and not policy_path:
         raise TransactionValidationError('PLAN_APPROVAL_REQUIRED', 'workflow apply requires the exact workflow inspect approval hash')
     bundle, directory = _load_bundle(bundle_or_path)
     operation_id = safe_operation_id(bundle.get('operation_id'))
@@ -401,6 +423,18 @@ def apply_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path |
     report = inspect_workflow(vault, frozen, _completed_plan=completed_plan)
     if not report['workflow_complete']:
         raise TransactionValidationError('WORKFLOW_INCOMPLETE', '; '.join(f"{x['code']}: {x['path']} {x['message']}" for x in report['workflow_findings']))
+    if policy_path:
+        from .autoingesta_politica import decision_politica
+        # A completed replay writes nothing; its target pages already hold the
+        # appended text, so only the append-only comparison is skipped there.
+        decision = decision_politica(vault, policy_path, frozen, report,
+                                     comprobar_anexado=completed_plan is None)
+        if not decision['permitido']:
+            raise TransactionValidationError('POLICY_REJECTED', '; '.join(decision['motivos']))
+        result = apply_bundle(vault, frozen, approved_plan_sha256=report['approval_sha256'], **kwargs)
+        result = dict(result)
+        result['approval_basis'] = frozen['approval_basis']
+        return result
     # The transaction engine validates completed journal/result correlation,
     # the identical bundle and original approval under its pinned lock.
     return apply_bundle(vault, frozen, approved_plan_sha256=approved_plan_sha256, **kwargs)

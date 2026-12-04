@@ -25,6 +25,7 @@ ALLOWED_HOOK_EVENTS = {
     "PreCompact",
     "PostCompact",
     "UserPromptSubmit",
+    "SessionEnd",
 }
 ALLOWED_HOOK_TYPES = {"command", "prompt", "http", "mcp_tool", "agent"}
 SESSION_START_HOOK_TYPES = {"command", "mcp_tool"}
@@ -237,7 +238,12 @@ def _validate_skills(root: Path) -> list[dict[str, str]]:
             if not in_code_fence or not re.search(r"(?:transaction|workflow)\s+apply\b", line):
                 continue
             command_window = " ".join(lines[index : index + 3])
-            if "--approved-plan-sha256" not in command_window:
+            # Solo `workflow apply` admite la aprobación por política de la autoingesta.
+            policy_approved = bool(
+                re.search(r"workflow\s+apply\b", line)
+                and re.search(r"--policy(?:\s|=|$)", command_window)
+            )
+            if "--approved-plan-sha256" not in command_window and not policy_approved:
                 errors.append(
                     _finding(
                         "unapproved_apply_example",

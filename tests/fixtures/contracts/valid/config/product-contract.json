@@ -30,7 +30,7 @@
     "local_first": true,
     "telemetry": "disabled",
     "remote_egress": "explicit_consent",
-    "transcript_capture": "disabled",
+    "transcript_capture": "explicit_opt_in",
     "source_payloads": "create_only_immutable",
     "destructive_repairs": "explicit_consent"
   },

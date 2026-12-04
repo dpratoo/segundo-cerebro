@@ -52,6 +52,19 @@ def test_hook_schema_uses_supported_session_start_shape() -> None:
         assert handler["args"][0].startswith("${CLAUDE_PLUGIN_ROOT}/")
     assert hooks["Stop"][0]["hooks"][0]["type"] == "command"
     assert "matcher" not in hooks["Stop"][0]
+    for event in ("SessionEnd", "PreCompact"):
+        groups = hooks[event]
+        assert len(groups) == 1
+        assert "matcher" not in groups[0]
+        handler = groups[0]["hooks"][0]
+        assert handler["type"] == "command"
+        assert handler["command"] == "python3"
+        assert handler["args"] == [
+            "${CLAUDE_PLUGIN_ROOT}/scripts/claude-obsidian.py",
+            "hook",
+            "capture-session",
+        ]
+        assert handler["timeout"] == 30
 
 
 def test_fork_dispatch_keeps_session_context_explicit_and_read_only() -> None:
@@ -535,7 +548,7 @@ def test_hook_dispatch_avoids_full_cli_imports() -> None:
     env = {key: value for key, value in os.environ.items() if not key.startswith("CLAUDE_OBSIDIAN_")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     with tempfile.TemporaryDirectory() as td:
-        for event in ("session-start", "stop"):
+        for event in ("session-start", "stop", "capture-session"):
             result = subprocess.run(
                 [sys.executable, "-c", probe, event],
                 cwd=td, env=env, text=True, capture_output=True, check=True,
@@ -545,8 +558,27 @@ def test_hook_dispatch_avoids_full_cli_imports() -> None:
             assert "claude_obsidian.transaction" not in imported, imported
             if event == "session-start":
                 assert "claude_obsidian.hook_adapter" not in imported, imported
+            if event == "capture-session":
+                # Sin la llave de entorno sale antes de importar la autoingesta.
+                assert "claude_obsidian.autoingesta" not in imported, imported
+        # Con la llave de entorno la vía rápida carga solo la autoingesta.
+        opted = dict(env, CLAUDE_OBSIDIAN_AUTOINGESTA="1", CLAUDE_OBSIDIAN_VAULT=td)
+        result = subprocess.run(
+            [sys.executable, "-c", probe, "capture-session"],
+            cwd=td, env=opted, input="{}", text=True, capture_output=True, check=True,
+        )
+        imported = json.loads(result.stdout)
+        assert "claude_obsidian.autoingesta" in imported, imported
+        assert "claude_obsidian.cli" not in imported, imported
+        assert "claude_obsidian.transaction" not in imported, imported
+        assert "claude_obsidian.workflow" not in imported, imported
     result = subprocess.run(
         [sys.executable, "-c", "import claude_obsidian.hook_adapter, sys; assert 'claude_obsidian.transaction' not in sys.modules"],
+        cwd=ROOT, env=env, text=True, capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr
+    result = subprocess.run(
+        [sys.executable, "-c", "import claude_obsidian.autoingesta, sys; assert not {'claude_obsidian.transaction', 'claude_obsidian.cli', 'claude_obsidian.workflow'} & set(sys.modules)"],
         cwd=ROOT, env=env, text=True, capture_output=True,
     )
     assert result.returncode == 0, result.stderr

@@ -94,7 +94,9 @@ class CanonicalContractTests(unittest.TestCase):
             "aggregate_status_only",
             document["privacy_defaults"]["automatic_recovery_warning"],
         )
-        self.assertEqual("disabled", document["privacy_defaults"]["transcript_capture"])
+        self.assertEqual(
+            "explicit_opt_in", document["privacy_defaults"]["transcript_capture"]
+        )
         self.assertTrue(document["compatibility"]["filesystem_fallback"])
         gates = {gate["id"] for gate in document["release_gates"]}
         self.assertIn("owner-promotion-approval", gates)
@@ -328,6 +330,19 @@ class ValidationTests(FixtureRepo):
             }.issubset(codes),
             codes,
         )
+
+    def test_transcript_capture_requires_explicit_opt_in(self) -> None:
+        product_path = self.root / "config" / "product-contract.json"
+        for valor in ("enabled", "automatic", "disabled"):
+            document = _read(product_path)
+            document["privacy_defaults"]["transcript_capture"] = valor
+            _write(product_path, document)
+            errors = validate_contracts(self.root)
+            self.assertIn(
+                ("unsafe_privacy_default", "product.privacy_defaults.transcript_capture"),
+                {(item["code"], item["location"]) for item in errors},
+                errors,
+            )
 
     def test_absolute_tracked_paths_are_rejected(self) -> None:
         self.update_capability(

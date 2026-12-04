@@ -18,6 +18,27 @@ detalle de la implementación de las versiones anteriores.
   respalda en un repositorio privado de GitHub que se sincroniza solo. En Windows
   la instalación usa WSL sin que tengas que tocarlo y deja la bóveda lista para la
   pestaña Code de la app de escritorio de Claude.
+- Autoingesta de conversaciones de Claude Code ([docs/autoingesta.md](docs/autoingesta.md)),
+  desactivada por defecto y con doble consentimiento
+  (`CLAUDE_OBSIDIAN_AUTOINGESTA=1` y `autoingesta activar`). Los hooks
+  `SessionEnd` y `PreCompact` normalizan y redactan la conversación y la dejan
+  en `.vault-meta/autoingesta/`; un ejecutor en segundo plano la ingiere con
+  `claude -p` y la skill wiki-ingest en modo autoingesta. Incluye el grupo de
+  comandos `autoingesta` (`activar`, `desactivar`, `estado`, `capturar`,
+  `ejecutar`, `reintentar`), el resumen `autoingesta` de `doctor` y la
+  exclusión por frase, por archivo `.segundo-cerebro-ignorar` o por proyecto.
+- Aprobación por política para la autoingesta: `workflow apply --policy` y
+  `workflow inspect --policy` evalúan el paquete congelado contra
+  `.vault-meta/autoingesta/politica.json` y exigen un `approval_basis` que cite
+  su SHA-256. `--policy` y `--approved-plan-sha256` son mutuamente excluyentes;
+  sin ninguno, `workflow apply` sigue respondiendo `PLAN_APPROVAL_REQUIRED`.
+
+### Cambiado
+
+- El contrato de producto declara `privacy_defaults.transcript_capture:
+  "explicit_opt_in"` en lugar de `"disabled"`, y la plantilla de la bóveda
+  ignora `.raw/conversaciones/` en Git. `.vault-meta/autoingesta` es una ruta
+  reservada en la que ningún paquete puede escribir.
 
 ## [3.0.1] - 2026-10-21
 

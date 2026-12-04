@@ -15,7 +15,7 @@ política propia de esa herramienta.
 - El hook SessionStart guarda silencio a menos que el usuario exporte
   explícitamente `CLAUDE_OBSIDIAN_SESSION_CONTEXT=1`. Con ese consentimiento, emite
   datos acotados y sanitizados de `wiki/hot.md` en el contexto de la sesión de
-  Claude; nunca captura una transcripción. La configuración de un espacio de
+  Claude; ese hook nunca captura una transcripción. La configuración de un espacio de
   trabajo solo puede gastar ese consentimiento global en una bóveda dentro de su
   propio árbol de proyecto. Para una ruta intencional a una bóveda externa,
   define también `CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT` con la ruta canónica
@@ -24,6 +24,19 @@ política propia de esa herramienta.
 - El hook Stop emite solo el estado agregado de recuperación cuando se requiere
   una intervención; no incluye identificadores de operación, rutas ni contenido de
   notas.
+- La autoingesta de conversaciones de Claude Code está desactivada por
+  defecto y necesita dos consentimientos: `CLAUDE_OBSIDIAN_AUTOINGESTA=1` en el
+  entorno y `autoingesta activar` en la bóveda. Sin ambos, los hooks
+  `SessionEnd` y `PreCompact` no leen la transcripción ni escriben nada. Con
+  ambos, normalizan la conversación en local, redactan los secretos
+  reconocibles (claves de API, tokens, claves privadas, tarjetas y valores de
+  contraseña) y la dejan en `.vault-meta/autoingesta/` con permisos 0600. Un
+  ejecutor en segundo plano la ingiere con `claude -p`, es decir, con el mismo
+  proveedor y la misma cuenta de Claude Code que ya usas, y la copia cruda queda
+  en `.raw/conversaciones/`, que la plantilla de la bóveda excluye de Git. Puedes
+  excluir una conversación diciendo "no guardes esta conversación", un proyecto
+  con un archivo `.segundo-cerebro-ignorar` o con `proyectos_excluidos`.
+  Consulta [la guía de autoingesta](docs/autoingesta.md).
 - La captura desde el sistema de archivos copia los bytes direccionándolos por
   contenido y nunca elimina el origen visible en la bandeja de entrada.
 - La compatibilidad con imágenes, PDF y EPUB es solo de metadatos en el núcleo.
