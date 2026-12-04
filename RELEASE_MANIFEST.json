@@ -88,8 +88,8 @@
     {
       "mode": "0644",
       "path": "AGENTS.md",
-      "sha256": "5a312303cabb3cdca67432f26752a7a3abe5b97f5316f3f3611beab01c15e605",
-      "size": 5931
+      "sha256": "23b6101761ce0ae63491d3bd7f86ea41e825873fef06121ea2418905baae3e92",
+      "size": 6326
     },
     {
       "mode": "0644",
@@ -100,8 +100,8 @@
     {
       "mode": "0644",
       "path": "CHANGELOG.md",
-      "sha256": "81435d6dc283d08fb490a69b72daf164cf97e843682c02aba447d9770c09a2cb",
-      "size": 46436
+      "sha256": "e40061eae2c007a02310b928f682bf73a088bf011c64202e403e0c5d65d620d2",
+      "size": 47787
     },
     {
       "mode": "0644",
@@ -148,14 +148,14 @@
     {
       "mode": "0644",
       "path": "PRIVACY.md",
-      "sha256": "e48ec725a04e75719e25e900c69fc7b10574101086037aefe9a638513192ab0e",
-      "size": 3391
+      "sha256": "39c41d1398b8b5a96685f48c24c93d75a0b54bd920a0cebac72ad2f8179f0668",
+      "size": 4382
     },
     {
       "mode": "0644",
       "path": "README.md",
-      "sha256": "d973e8d3626e8e8df71b58a33b7b7d9da3195baaadca45ea7c8700e448fc254b",
-      "size": 26281
+      "sha256": "707371a43b894c6e14126388f3bfe96107d60c30db48a589cd419bff1a77bd2d",
+      "size": 26400
     },
     {
       "mode": "0644",
@@ -184,8 +184,8 @@
     {
       "mode": "0644",
       "path": "agents/wiki-ingest.md",
-      "sha256": "4a57407fe3e25e6c718bffa709e2cfc016fd5adeae1c53007d7ab3c64ab18f68",
-      "size": 5852
+      "sha256": "9ed12bedc494356f0c85e8e0c6a327e022d8a6deaf0f33f0cb3fe1f2188591ba",
+      "size": 6277
     },
     {
       "mode": "0644",
@@ -303,6 +303,18 @@
     },
     {
       "mode": "0644",
+      "path": "claude_obsidian/autoingesta.py",
+      "sha256": "d0d3640bd13cfa5678d4591b6db1f086c85ea2cdec43774d30966bd33a210bd1",
+      "size": 82502
+    },
+    {
+      "mode": "0644",
+      "path": "claude_obsidian/autoingesta_politica.py",
+      "sha256": "78af7a9b5071742bd98bfce842f475e9c27774ec0c59f5caa6cb5c466d004f81",
+      "size": 22895
+    },
+    {
+      "mode": "0644",
       "path": "claude_obsidian/capacity.py",
       "sha256": "b4f79f565b2b3f49c9417bf81e44518d0c42a1833248f183438f32f6b5fb9329",
       "size": 4720
@@ -322,14 +334,20 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/cli.py",
-      "sha256": "f46c3385e443dcafdbddbe09563f9dc8a0b9bc5e2bf0fb47c8e9a699bd0a8051",
-      "size": 51328
+      "sha256": "8e70cddaa6d54900906d636779fe7af2e60ddd8e3ebe5639c48e6e964e16aac6",
+      "size": 58131
     },
     {
       "mode": "0644",
       "path": "claude_obsidian/contracts.py",
-      "sha256": "71d8728e3ab0700b920ada4b689ad056fa0a08c0fbd2cb947f73e55765daccc0",
-      "size": 49629
+      "sha256": "71f0743c008a5f12ecd2892d7d7ba78da0576363aab871356182a401324efbae",
+      "size": 49636
+    },
+    {
+      "mode": "0644",
+      "path": "claude_obsidian/conversation.py",
+      "sha256": "61a4931f32f9a1a0a13d2e7b615d1e7d2c95b7acfa9950b75b3a8c60bd3e8ec1",
+      "size": 21528
     },
     {
       "mode": "0644",
@@ -406,8 +424,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/package_validation.py",
-      "sha256": "fdc3de57bc34f3abdc0bf0b9bb091b146fbc779e18833a25b296507ed011294f",
-      "size": 25939
+      "sha256": "c6219c151f0cb5ee62b92b3f953d9c2248e1e8101966329ed8b6913f3d841a47",
+      "size": 26246
     },
     {
       "mode": "0644",
@@ -442,8 +460,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/transaction.py",
-      "sha256": "f67bc5e037c4bf3c46669e38622dc08e4ad40c6a787fd37c27cdbd0d5a4a3128",
-      "size": 195146
+      "sha256": "0aaf983ef8aa6c325f7c7e22738ceefa8e285346d0080d6b366ee8e36e17bda8",
+      "size": 195177
     },
     {
       "mode": "0644",
@@ -472,8 +490,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/workflow.py",
-      "sha256": "9d97608aef9e93b95bf276f3249bce11deb9cebf922e77b76707df2b6b1ac9bf",
-      "size": 22895
+      "sha256": "73cf390de61fdca64b595ef00fdcee9775164448740e9f6bafea202382838b33",
+      "size": 24870
     },
     {
       "mode": "0644",
@@ -490,8 +508,8 @@
     {
       "mode": "0644",
       "path": "config/product-contract.json",
-      "sha256": "3bbb7bea9e1a49182f37694d72aac275df2a136f742271b94c37531e0aabf319",
-      "size": 7407
+      "sha256": "738fd18c2fdbdf9209da5e5f7d0f679fe75c1e4077046d96bd634673d8c76f99",
+      "size": 7442
     },
     {
       "mode": "0644",
@@ -510,6 +528,12 @@
       "path": "config/upstream-references.json",
       "sha256": "149314d9b6ca0d39394738484f64a3a4003ef2f0a6c187f7c655fe85c8de6dc1",
       "size": 19608
+    },
+    {
+      "mode": "0644",
+      "path": "docs/autoingesta.md",
+      "sha256": "800586b0848a03fcbd1cede7bc72fbc3d5639aaa70f93e7297b18766438f01d6",
+      "size": 12159
     },
     {
       "mode": "0644",
@@ -532,8 +556,8 @@
     {
       "mode": "0644",
       "path": "docs/instalacion-con-ia.md",
-      "sha256": "79fb0826aef8154026967ba23dba317fc97aa934f4faca0b866f02c7342b5ba1",
-      "size": 144004
+      "sha256": "9a14de776277d1bab97e2e6c886ecd9b8d0b6d269efb15941712fe81a249f302",
+      "size": 151752
     },
     {
       "mode": "0644",
@@ -676,14 +700,14 @@
     {
       "mode": "0644",
       "path": "hooks/README.md",
-      "sha256": "aa3709f0734aa0d344e5f3be57a42455a6d038ced85152e7066d2b17b77f1449",
-      "size": 2260
+      "sha256": "d7560b58155a1c193ef7ca88f74d9f3a4bb411cdbe3962b857d13645ad45030d",
+      "size": 4196
     },
     {
       "mode": "0644",
       "path": "hooks/hooks.json",
-      "sha256": "ebfe346ee65f8b028df745106d7fe89c3bae278fac5edc43ad27e6a97aef9797",
-      "size": 745
+      "sha256": "cabb13bd41d7d83822c6e8c9c06b072372f73c52ac6fd6f04cb80a92d1489f6a",
+      "size": 1433
     },
     {
       "mode": "0755",
@@ -706,8 +730,8 @@
     {
       "mode": "0755",
       "path": "scripts/claude-obsidian.py",
-      "sha256": "8cc2f55c4cef7e81bbe4632b88a6da0d608f58024ff7073e03eb33ee3638a30d",
-      "size": 1209
+      "sha256": "e65158101bc1d90d49a4fd3224d7c3b20dc46012d66c56d08865f8dd326c7f05",
+      "size": 1764
     },
     {
       "mode": "0755",
@@ -868,8 +892,8 @@
     {
       "mode": "0644",
       "path": "skills/wiki-ingest/SKILL.md",
-      "sha256": "48427f571666a6625a3fccf2d057d97768405b743146dec60a3ec75c1ab64c3e",
-      "size": 11356
+      "sha256": "8eaa6e03d71a77d668fab46db279d4a08b38a90fd162b004947f1799594fcf55",
+      "size": 16265
     },
     {
       "mode": "0644",
@@ -934,8 +958,8 @@
     {
       "mode": "0644",
       "path": "skills/wiki/SKILL.md",
-      "sha256": "f25b0568e1a310fc519e39fbf76c23b7ab5094885e39b97a0b9449fc6f25ce21",
-      "size": 7378
+      "sha256": "1394f4ae7e8e62b3656020e43a7d21b653586c2305faf7ed3541a4cd50071f04",
+      "size": 7525
     },
     {
       "mode": "0644",
@@ -1024,8 +1048,8 @@
     {
       "mode": "0644",
       "path": "templates/vault/.gitignore",
-      "sha256": "0d62dd96ce7a511d2f0154b6373b7a0bfc74b7985c2342af9357751b9fba42dd",
-      "size": 351
+      "sha256": "b9ee64db18861bec1225483f0ac460a318317fa8dec0055255b61139d17aac7a",
+      "size": 513
     },
     {
       "mode": "0644",
@@ -1108,8 +1132,8 @@
     {
       "mode": "0644",
       "path": "tests/fixtures/contracts/valid/config/product-contract.json",
-      "sha256": "8515b5e23cd9365115f6f4246a1520177f1521a7ccfcc7953a0e7eebf86a76c2",
-      "size": 1237
+      "sha256": "be5c3764f8f03bcc5d2522f1d024e5ff03fcb29a9ffc6e8636a1b5ae24e22482",
+      "size": 1244
     },
     {
       "mode": "0644",
@@ -1328,6 +1352,18 @@
       "size": 840
     },
     {
+      "mode": "0644",
+      "path": "tests/test_autoingesta.py",
+      "sha256": "98c873c02ac36fff07fbe1b1085eca8de6d3638a889726f50575023f170e4979",
+      "size": 67123
+    },
+    {
+      "mode": "0644",
+      "path": "tests/test_autoingesta_politica.py",
+      "sha256": "1251d0ef6fac738cea2b930386ad5bd5175c1c46cfa1084b103f7e44435e010d",
+      "size": 29664
+    },
+    {
       "mode": "0755",
       "path": "tests/test_bm25_index.py",
       "sha256": "2bb30c2ee1030dee7f4ce02ced9f4dacaf44014eda7b184f1a41f1bf560371ae",
@@ -1384,8 +1420,8 @@
     {
       "mode": "0644",
       "path": "tests/test_contracts.py",
-      "sha256": "c7c67310ff2a9ff16efbec096db1f9cf7f4a27ebeff9e978064065c9dfd5f300",
-      "size": 18768
+      "sha256": "d884d73fd0589aa00b71a4323822c56d2027546d6b3d9adc92cb6821e586138a",
+      "size": 19434
     },
     {
       "mode": "0644",
@@ -1426,8 +1462,8 @@
     {
       "mode": "0644",
       "path": "tests/test_hooks.py",
-      "sha256": "dfc02518b99f1547c42f9735483a2cff1a51ff5a40bc3aeda687a686b3538c53",
-      "size": 22617
+      "sha256": "887968583898c5fcdc8e3766f27a2104ce522332784e996f2b0cacf0456dc03b",
+      "size": 24322
     },
     {
       "mode": "0644",
@@ -1474,8 +1510,8 @@
     {
       "mode": "0644",
       "path": "tests/test_package_validation.py",
-      "sha256": "eb52808b2627682f2bf02d4298d53885d14ed59586276bd8b3b761dc73dab30a",
-      "size": 21361
+      "sha256": "33549601905262e17c0bd70a3f4d07ae2011c3255be7a0b4fc2adcef4455f1fa",
+      "size": 23816
     },
     {
       "mode": "0644",
@@ -1607,6 +1643,6 @@
     }
   },
   "schema_version": 1,
-  "source_commit": "20ae59c82c116a050dbe5f35f0d3067e219f6f3a",
-  "source_date_epoch": 1796320707
+  "source_commit": "150acdc020077424fcbf48fdd21d73f6656a5cb3",
+  "source_date_epoch": 1796353012
 }
