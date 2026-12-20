@@ -129,12 +129,25 @@ function Read-Json([string]$Ruta) {
     return ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Ruta, $UTF8))
 }
 
-function ConvertFrom-JsonSalida($Resultado, [string]$Que) {
-    try {
-        return ConvertFrom-Json -InputObject $Resultado.Salida
-    } catch {
-        throw "$Que no devolvió JSON (código $($Resultado.Codigo)): $(Recortar $Resultado.Salida 800) $(Recortar $Resultado.Errores 800)"
+# Falla con el código, stderr y stdout del proceso si no terminó como se esperaba.
+function Assert-Codigo($Resultado, [string]$Que, [int]$Esperado = 0) {
+    if ($Resultado.Codigo -ne $Esperado) {
+        throw "$Que terminó con $($Resultado.Codigo) (se esperaba $Esperado). stderr: $(Recortar $Resultado.Errores 3000) stdout: $(Recortar $Resultado.Salida 3000)"
     }
+    Write-Host "  ok: $Que (código $Esperado)"
+}
+
+function ConvertFrom-JsonSalida($Resultado, [string]$Que) {
+    $objeto = $null
+    try {
+        if ($Resultado.Salida.Trim()) { $objeto = ConvertFrom-Json -InputObject $Resultado.Salida }
+    } catch {
+        $objeto = $null
+    }
+    if ($null -eq $objeto) {
+        throw "$Que no devolvió JSON (código $($Resultado.Codigo)). stderr: $(Recortar $Resultado.Errores 3000) stdout: $(Recortar $Resultado.Salida 3000)"
+    }
+    return $objeto
 }
 
 # Líneas de un archivo que otro proceso puede estar escribiendo (el log del ejecutor).
@@ -250,8 +263,14 @@ function Invoke-Proceso {
 function Get-EntornoApp {
     $maquina = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $usuario = [Environment]::GetEnvironmentVariable('Path', 'User')
+    # Sin las rutas de módulos de PowerShell 7 que hereda este paso: con ellas,
+    # Windows PowerShell 5.1 no carga sus propios módulos (Get-FileHash, CimCmdlets).
+    $modulos = [Environment]::GetEnvironmentVariable('PSModulePath', 'User')
+    if (-not $modulos) { $modulos = [Environment]::GetEnvironmentVariable('PSModulePath', 'Machine') }
+    $modulos = @("$modulos" -split ';' | Where-Object { $_ -and $_ -notmatch '\\PowerShell\\' }) -join ';'
     return @{
         PATH = (@($maquina, $usuario) | Where-Object { $_ }) -join ';'
+        PSModulePath = if ($modulos) { $modulos } else { $null }
         SEGUNDO_CEREBRO_WSL_DISTRO = [Environment]::GetEnvironmentVariable('SEGUNDO_CEREBRO_WSL_DISTRO', 'User')
         SEGUNDO_CEREBRO_WSL_PYTHON = [Environment]::GetEnvironmentVariable('SEGUNDO_CEREBRO_WSL_PYTHON', 'User')
         E2E_DISTRO = $null
@@ -401,10 +420,12 @@ function New-Boveda([string]$Boveda) {
     $generado = [DateTime]::UtcNow.AddMinutes(-2).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", $CULTURA)
     $base = @('init', $Boveda, '--generated-at', $generado, '--operation-id', 'init-reviewed')
     $r = Invoke-Cli -Argumentos $base
+    Assert-Codigo $r 'init (vista previa)'
     $plan = ConvertFrom-JsonSalida $r 'init (vista previa)'
     $sha = Valor $plan 'approved_plan_sha256'
-    Exigir ($r.Codigo -eq 0 -and $sha) 'init (vista previa) de la bóveda'
+    Exigir ([bool]$sha) 'init (vista previa) de la bóveda'
     $r = Invoke-Cli -Argumentos ($base + @('--approved-plan-sha256', $sha, '--apply'))
+    Assert-Codigo $r 'init --apply'
     $hecho = ConvertFrom-JsonSalida $r 'init --apply'
     Exigir ($r.Codigo -eq 0 -and (Valor $hecho 'status') -eq 'complete' -and @(Valor $hecho 'changed_paths').Count -eq 14) `
         'init --apply crea las 14 rutas de la bóveda'
@@ -460,8 +481,8 @@ function New-Escenario {
     $config = [ordered]@{ schema = $ESQUEMA_CONFIG; espera_segundos = 3; agente = $agenteConfig }
     Write-Utf8 (Join-Path $spool 'config.json') (ConvertTo-Json -InputObject $config -Depth 6)
     $r = Invoke-Cli -Argumentos @('autoingesta', 'activar', '--windows', '--vault', $Boveda)
+    Assert-Codigo $r 'autoingesta activar --windows'
     $activar = ConvertFrom-JsonSalida $r 'autoingesta activar --windows'
-    Exigir ($r.Codigo -eq 0) 'autoingesta activar --windows termina con 0'
     $comando = @(Valor $activar 'agente_comando')
     $requerido = Valor $activar 'env_requerido'
     $raices = @(Valor $activar 'transcript_roots')
@@ -857,7 +878,7 @@ function Invoke-InstalarPuente {
         }
     }
     $r = Invoke-Proceso -Archivo $POWERSHELL -Argumentos @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $instalador,
-        '-Fuente', $fuente, '-Distro', $DISTRO) -Limite 600
+        '-Fuente', $fuente, '-Distro', $DISTRO) -Entorno (Get-EntornoApp) -Limite 600
     Write-Host $r.Salida
     if ($r.Errores.Trim()) { Write-Host $r.Errores }
     Exigir ($r.Codigo -eq 0) "instalar-puente.ps1 termina con 0 (código $($r.Codigo))"
@@ -893,7 +914,7 @@ function Invoke-CopiarPlugin {
     Exigir ($r.Codigo -lt 8) "robocopy copia el plugin (código $($r.Codigo))"
     Exigir (Test-Path -LiteralPath $CLI) "la CLI está en $CLI"
     $r = Invoke-Cli -Argumentos @('--help')
-    Exigir ($r.Codigo -eq 0) "la CLI responde a través del intermediario $(Recortar $r.Errores 600)"
+    Assert-Codigo $r 'la CLI responde a través del intermediario'
 }
 
 function Invoke-Preparar {
@@ -1035,7 +1056,7 @@ function Invoke-EscenarioGuardas {
 # Claude Code real con el instalador oficial (paso 3A de la guía) y el paso 6B.4.
 function Invoke-InstalarClaude {
     $r = Invoke-Proceso -Archivo $POWERSHELL -Argumentos @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command',
-        'irm https://claude.ai/install.ps1 | iex') -Limite 900
+        'irm https://claude.ai/install.ps1 | iex') -Entorno (Get-EntornoApp) -Limite 900
     Write-Host (Recortar $r.Salida 3000)
     if ($r.Errores.Trim()) { Write-Host (Recortar $r.Errores 3000) }
     Exigir (Test-Path -LiteralPath $CLAUDE_REAL) "Claude Code instalado en $CLAUDE_REAL"
