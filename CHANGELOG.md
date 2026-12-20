@@ -126,6 +126,10 @@ detalle de la implementación de las versiones anteriores.
   - un `timeout_segundos` enorme ya no desborda la espera del envoltorio;
   - `autoingesta activar` no escribe nada si la configuración resultante no es
     válida.
+- `autoingesta activar` fallaba con `KeyError` cuando ya había un `config.json`
+  parcial escrito a mano (por ejemplo, solo `schema` y `agente`): leía
+  `ejecutar_automaticamente` de la configuración sin los valores por defecto.
+  Lo encontró la prueba E2E de Windows.
 - `instalar-puente.ps1` (anexo F de la guía) hacía su comprobación final de
   `python3` con la distribución `Ubuntu` aunque se le pasara otra con `-Distro`.
 

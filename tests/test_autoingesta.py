@@ -2262,6 +2262,20 @@ def test_activar_en_wsl_anade_raiz_y_agente(base: Path) -> None:
     with wsl_simulado(montaje):
         datos = autoingesta.activar(entorno.vault, environ=env, wsl=True, windows=True)
     assert datos["raices_añadidas"] == []
+    # Configuración parcial escrita a mano (solo schema y agente): el resultado
+    # trae los valores por defecto y config.json conserva solo lo que tenía más
+    # lo que añade activar.
+    parcial = {"schema": autoingesta.ESQUEMA_CONFIG, "espera_segundos": 3,
+               "agente": {"comando": ["/opt/falso/claude.exe", "-p"], "timeout_segundos": 15}}
+    escribir_json_atomico(entorno.spool, "config.json", parcial)
+    with wsl_simulado(montaje):
+        datos = autoingesta.activar(entorno.vault, environ=env, wsl=True, windows=True)
+    config = json.loads((entorno.spool / "config.json").read_text(encoding="utf-8"))
+    assert datos["ejecutar_automaticamente"] is True, datos
+    assert datos["agente_comando"] == ["/opt/falso/claude.exe", "-p"] and "agente_windows" not in datos
+    assert datos["transcript_roots"] == ["~/.claude/projects", proyectos], datos
+    assert set(config) == {"schema", "espera_segundos", "agente", "enabled", "transcript_roots"}, config
+    assert config["espera_segundos"] == 3 and config["agente"]["timeout_segundos"] == 15, config
     # --windows falla cerrado: fuera de WSL, sin interoperabilidad, bóveda en el disco de Linux o sin claude.exe.
     linux = Entorno(base / "linux" if (base / "linux").mkdir() is None else base, crear_config=False)
     sin_exe = Entorno(perfil / "sin-exe" if (perfil / "sin-exe").mkdir() is None else perfil, crear_config=False)

@@ -3034,7 +3034,9 @@ def activar(
             + ("" if creada else " a transcript_roots, sin cambiar las demás claves de config.json")
         )
 
-    validar_config(bruto)
+    # La configuración puede ser parcial (escrita a mano): el resultado se lee
+    # de la validada, con los valores por defecto, y se guarda la de partida.
+    completa = validar_config(bruto)
     # Solo ahora, con todo comprobado, se crea la carpeta de la autoingesta.
     base = directorio_autoingesta(raiz, crear=True)
     assert base is not None
@@ -3052,10 +3054,10 @@ def activar(
         "config_creada": creada,
         "politica_creada": politica_creada,
         "politica_sha256": sha_politica(base),
-        "ejecutar_automaticamente": bruto["ejecutar_automaticamente"],
-        "transcript_roots": list(bruto.get("transcript_roots", CONFIG_POR_DEFECTO["transcript_roots"])),
+        "ejecutar_automaticamente": completa["ejecutar_automaticamente"],
+        "transcript_roots": list(completa["transcript_roots"]),
         "raices_añadidas": añadidas,
-        "agente_comando": list((bruto.get("agente") or {}).get("comando", CONFIG_POR_DEFECTO["agente"]["comando"])),
+        "agente_comando": list(completa["agente"]["comando"]),
         "env_requerido": {ENV_LLAVE: "1", ENV_VAULT: str(raiz)},
         # Claude Code da 1,5 s en total a los hooks de SessionEnd y el timeout
         # de un hook de plugin no amplía ese presupuesto.
