@@ -32,6 +32,67 @@ detalle de la implementación de las versiones anteriores.
   `.vault-meta/autoingesta/politica.json` y exigen un `approval_basis` que cite
   su SHA-256. `--policy` y `--approved-plan-sha256` son mutuamente excluyentes;
   sin ninguno, `workflow apply` sigue respondiendo `PLAN_APPROVAL_REQUIRED`.
+- Autoingesta: detección de la sesión del `claude` de la terminal, que es
+  independiente de la de la app. Si el agente falla, el ejecutor consulta
+  `<agente> auth status` (también en modo Windows, con el envoltorio de
+  PowerShell); sin sesión, el error es `AGENT_NOT_LOGGED_IN`, el elemento
+  vuelve a `pendiente/` sin contar el intento y el lote se detiene.
+  `autoingesta estado` y `doctor` exponen `sesion_agente` (`sin_comprobar`,
+  `ok` o `sin_sesion`) y `sesion_agente_mensaje`. La instalación guiada
+  (paso 6B) comprueba `claude auth status` y guía `claude auth login` también
+  en macOS, Linux y WSL.
+- Autoingesta con Claude Code para Windows nativo (pestaña Code de la app o
+  `claude.exe`) a través del intermediario `python3` hacia WSL: el núcleo
+  traduce las rutas de Windows del hook (`transcript_path`, `cwd`) y del
+  `content_file` de los paquetes, y también `transcript_roots`,
+  `CLAUDE_CONFIG_DIR` y `proyectos_excluidos` escritos en forma de Windows
+  (con `~` como el perfil de Windows y sin distinguir mayúsculas).
+  `autoingesta activar --windows` (explícito, porque dentro de WSL también
+  corre Claude Code de Linux) añade `<perfil de Windows>/.claude/projects` a
+  `transcript_roots`, usa `claude.exe` como agente y falla sin escribir nada
+  si la bóveda no está en un disco de Windows; `--raiz-transcripciones RUTA`
+  es repetible. El ejecutor llama a `claude.exe` en modo Windows: rutas y
+  reglas de permisos en forma de Windows (`//c/...`, y
+  `//wsl.localhost/<distro>/...` y `//wsl$/<distro>/...` para las raíces del
+  disco de Linux), carpeta temporal en `%LOCALAPPDATA%\Temp`, `Read`, `Grep` y
+  `Glob` solo con alcance y la herramienta `PowerShell` denegada. Lo lanza un
+  envoltorio de PowerShell que construye el entorno de `claude.exe` con una
+  lista blanca (sin el de la sesión que disparó el hook) y aplica el tiempo
+  límite terminando el árbol de procesos con `taskkill /T`. Solo en modo
+  Windows el hook lanza el ejecutor desde Windows con
+  `conhost.exe --headless wsl.exe --exec /usr/bin/env ...`, sin ventanas y sin
+  esperar a PowerShell; con Claude Code de Linux en WSL se lanza dentro de WSL
+  con el entorno del hook. `agente.windows` debe coincidir con el ejecutable.
+  Con `--policy`, `workflow inspect` y `workflow apply` solo aceptan un
+  `content_file` dentro del directorio del paquete o de `procesando/`
+  (`CONTENT_FILE_NOT_ALLOWED`). El intermediario del anexo F reenvía además
+  `CLAUDE_OBSIDIAN_AUTOINGESTA` y `CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR`; hay
+  que recompilarlo si ya estaba instalado; `instalar-puente.ps1` solo
+  reemplaza el programa si la compilación termina bien. La instalación guiada sube
+  `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` a 10 s (Claude Code da 1,5 s a los
+  hooks de `SessionEnd` y el `timeout` de un hook de plugin no lo amplía), y
+  una sesión cuyo directorio es el de trabajo del ejecutor nunca se captura.
+- Autoingesta: el hook `Stop` avisa con un `systemMessage`
+  (`CLAUDE_OBSIDIAN_STATUS: autoingesta detenida (…)`) mientras el ejecutor
+  tenga anotado que el `claude` de la terminal no tiene sesión. El aviso cuenta
+  las conversaciones en `pendiente/` y `fallido/`, sin contenido ni rutas, y
+  recuerda `claude auth login` (en PowerShell en modo Windows) y
+  `autoingesta reintentar` para las fallidas. Antes, una sesión vencida dejaba
+  las conversaciones acumulándose sin ningún aviso hasta ejecutar `doctor`.
+- `make test-file TEST=tests/test_x.py` ejecuta un solo archivo de prueba con el
+  mismo entorno hermético que `make test`.
+- Prueba de punta a punta de la autoingesta en Windows
+  (`.github/workflows/e2e-windows.yml` y `tests/e2e_windows/`). En una máquina
+  Windows de GitHub Actions, con WSL 2 y con WSL 1, prepara Ubuntu, el
+  intermediario `python3` y el plugin con los scripts de la propia guía, y
+  recorre el camino completo de una conversación: hook `SessionEnd`, ejecutor
+  desacoplado, envoltorio de PowerShell, `claude.exe` y `workflow inspect` y
+  `apply` desde Git Bash. El agente es un `claude.exe` falso que aplica un
+  paquete real sin modelo. También cubre `claude.exe` sin sesión (con el aviso
+  del hook `Stop`), el tiempo agotado sin procesos huérfanos, rutas con tildes y
+  espacios, las protecciones del hook, que no aparezcan ventanas y el Claude
+  Code real sin sesión. Una prueba unitaria comprueba que el paquete del
+  claude.exe falso pasa la política.
 
 ### Cambiado
 
@@ -39,6 +100,34 @@ detalle de la implementación de las versiones anteriores.
   "explicit_opt_in"` en lugar de `"disabled"`, y la plantilla de la bóveda
   ignora `.raw/conversaciones/` en Git. `.vault-meta/autoingesta` es una ruta
   reservada en la que ningún paquete puede escribir.
+
+### Corregido
+
+- Las pruebas ya no heredan la bóveda real del usuario. `make test` y sus
+  objetivos quitan del entorno `CLAUDE_OBSIDIAN_VAULT`, las variables de la
+  autoingesta y las del contexto de sesión. La autoingesta instala
+  `CLAUDE_OBSIDIAN_VAULT` de forma global, y esa variable tiene prioridad sobre
+  la carpeta actual: `tests/test_setup_wrappers.py`, que encuentra su bóveda
+  temporal por la carpeta actual, aplicaba sus transacciones de prueba (por
+  ejemplo, `.vault-meta/mode.json` con el modo `para`) en la bóveda real.
+  Esa prueba ahora también limpia su propio entorno.
+- `claude_obsidian/limits.py` evaluaba la anotación `int | str` al importarse,
+  y los hooks `SessionStart` y `Stop` fallaban con un Python anterior a 3.10
+  (por ejemplo, el `python3` del sistema de macOS). Python 3.11 sigue siendo el
+  mínimo soportado.
+- Autoingesta en modo Windows:
+  - el envoltorio de PowerShell conserva `SEGUNDO_CEREBRO_WSL_DISTRO` y
+    `SEGUNDO_CEREBRO_WSL_PYTHON`, de modo que el agente usa la misma distribución
+    que el intermediario cuando no se llama `Ubuntu`;
+  - el lanzador, el envoltorio y la limpieza tras un tiempo agotado ya no
+    escriben la barra de progreso de PowerShell (CLIXML) en el log;
+  - las líneas de `ejecutor.log` se recortan a 4096 caracteres conservando el
+    principio y el final, que es donde está la línea `RESULTADO:`;
+  - un `timeout_segundos` enorme ya no desborda la espera del envoltorio;
+  - `autoingesta activar` no escribe nada si la configuración resultante no es
+    válida.
+- `instalar-puente.ps1` (anexo F de la guía) hacía su comprobación final de
+  `python3` con la distribución `Ubuntu` aunque se le pasara otra con `-Distro`.
 
 ## [3.0.1] - 2026-10-21
 

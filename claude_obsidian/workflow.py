@@ -419,6 +419,9 @@ def apply_workflow(vault: Path | str, bundle_or_path: Mapping[str, Any] | Path |
             # Same contract as transaction apply: another bundle under a
             # completed operation ID is a reuse conflict, not corruption.
             raise TransactionConflict('OPERATION_ID_REUSED', f'operation_id {operation_id!r} already completed with another bundle')
+    if policy_path:
+        from .autoingesta_politica import comprobar_origenes
+        comprobar_origenes(vault, bundle, directory)
     frozen = _freeze_loaded_bundle(bundle, directory, replay_vault=Path(vault) if completed_plan is not None else None)
     report = inspect_workflow(vault, frozen, _completed_plan=completed_plan)
     if not report['workflow_complete']:

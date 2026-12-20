@@ -1,8 +1,8 @@
 """Autoingesta de conversaciones: captura (hook) y estado del spool local.
 
 La ruta del hook (``capturar_desde_hook``) debe funcionar en Python 3.9 y solo
-importa ``conversation``, ``paths`` y ``json_utils``; nunca ``cli`` ni
-``transaction``. El ejecutor (``autoingesta ejecutar``) reutiliza las
+importa ``conversation``, ``paths``, ``json_utils`` y ``rutas_windows``; nunca
+``cli`` ni ``transaction``. El ejecutor (``autoingesta ejecutar``) reutiliza las
 constantes y los ayudantes de estado de elementos definidos aquí.
 """
 
@@ -45,6 +45,14 @@ from .paths import (
     read_open_flags,
     resolve_vault_root,
 )
+from .rutas_windows import (
+    es_wsl,
+    montaje_actual,
+    perfil_de_ruta,
+    regla_desde_windows,
+    ruta_a_windows,
+    ruta_desde_windows,
+)
 
 __all__ = ["AutoingestaError"]
 
@@ -78,11 +86,17 @@ ESTADOS = (PENDIENTE, PROCESANDO, HECHO, FALLIDO, REVISION)
 MAX_STDIN_HOOK = 64 * 1024
 MAX_JSON_ESTADO = 8 * 1024 * 1024
 MAX_LOG_BYTES = 1024 * 1024
+# Largo máximo de una línea de ejecutor.log (se recorta por el medio).
+MAX_LINEA_LOG = 4096
 ESPERA_BLOQUEO_CAPTURA = 2.0
 ESPERA_BLOQUEO_CAPTURA_FINAL = 10.0
 OBSOLETO_BLOQUEO_CAPTURA = 60.0
 OBSOLETO_BLOQUEO_EJECUTOR = 2 * 60 * 60.0
 EVENTOS = ("SessionEnd", "PreCompact", "manual")
+# Prefijo del directorio de trabajo del agente. Una sesión cuyo cwd lo lleva es
+# del propio ejecutor y nunca se captura (defensa adicional contra bucles si la
+# marca CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR no llegara al hook).
+PREFIJO_TRABAJO = "claude-obsidian-autoingesta-"
 
 _ID_ELEMENTO = re.compile(r"^[0-9a-f]{24}$")
 _ID_SESION = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -252,6 +266,20 @@ def leer_json(ruta: Path, limite: int = MAX_JSON_ESTADO) -> Any:
     return strict_json_loads(data.decode("utf-8"))
 
 
+def _recortar_linea(linea: str, limite: int = MAX_LINEA_LOG) -> str:
+    """Recorta una línea del log conservando el principio y el final.
+
+    El final importa: en ``salida del agente`` es donde está la línea
+    ``RESULTADO:`` (o el error) que explica el fallo.
+    """
+
+    if len(linea) <= limite:
+        return linea
+    separador = " … "
+    cabeza = limite // 4
+    return linea[:cabeza] + separador + linea[-(limite - cabeza - len(separador)):]
+
+
 def registrar(base: Optional[Path], mensaje: str) -> None:
     """Añade una línea a ``ejecutor.log`` (rota a 1 MiB). Nunca lanza."""
 
@@ -268,7 +296,7 @@ def registrar(base: Optional[Path], mensaje: str) -> None:
         except FileNotFoundError:
             pass
         linea = f"{ahora_iso()} {mensaje}".replace("\r", " ")
-        linea = " ".join(linea.split("\n"))[:4096] + "\n"
+        linea = _recortar_linea(" ".join(linea.split("\n"))) + "\n"
         fd = abrir_log(base)
         try:
             os.write(fd, linea.encode("utf-8", "replace"))
@@ -355,6 +383,8 @@ def validar_config(bruto: Any) -> Dict[str, Any]:
                 f"agente: la opción {argumento.split('=')[0]} cambiaría los permisos del agente",
             )
     _entero(agente["timeout_segundos"], "agente.timeout_segundos", 1)
+    if "windows" in agente:
+        _booleano(agente["windows"], "agente.windows")
     _entero(config["max_por_lote"], "max_por_lote", 1)
     _entero(config["max_intentos"], "max_intentos", 1)
     return config
@@ -385,9 +415,18 @@ def _expandir(ruta: str, environ: Mapping[str, str]) -> str:
 
 
 def raices_transcripcion(config: Mapping[str, Any], environ: Mapping[str, str]) -> List[Path]:
-    raices = [canonical(_expandir(r, environ)) for r in config["transcript_roots"]]
+    """Raíces de transcripciones aceptadas (``transcript_roots`` y ``CLAUDE_CONFIG_DIR/projects``).
+
+    En WSL, una raíz escrita en forma de Windows (``C:\\Users\\...``, a mano en
+    ``config.json`` o en ``CLAUDE_CONFIG_DIR``) se traduce a ``/mnt/<unidad>/...``.
+    """
+
+    raices = [
+        canonical(_expandir(ruta_desde_windows(r, environ=environ), environ)) for r in config["transcript_roots"]
+    ]
     config_dir = environ.get("CLAUDE_CONFIG_DIR")
     if config_dir:
+        config_dir = ruta_desde_windows(config_dir, environ=environ)
         raices.append(canonical(Path(_expandir(config_dir, environ)) / "projects"))
     unicas: List[Path] = []
     for raiz in raices:
@@ -924,6 +963,14 @@ def capturar_transcripcion(
     if config["enabled"] is not True:
         return {"estado": "deshabilitada"}
 
+    # Claude Code para Windows entrega rutas de Windows (C:\Users\...) aunque
+    # el núcleo corra en WSL: se traducen a /mnt/<unidad>/... antes de usarlas.
+    transcript_path = ruta_desde_windows(os.fspath(transcript_path), environ=env)
+    cwd_windows = False
+    if cwd is not None:
+        traducido = ruta_desde_windows(os.fspath(cwd), environ=env)
+        cwd_windows = traducido != os.fspath(cwd)
+        cwd = traducido
     data = leer_transcripcion(
         transcript_path,
         raices=raices_transcripcion(config, env),
@@ -938,6 +985,17 @@ def capturar_transcripcion(
         cwd = meta_transcripcion.get("cwd")
     proyecto = canonical(cwd).name if cwd else "desconocido"
     home = env.get("HOME")
+    patrones_excluidos = list(config["proyectos_excluidos"])
+    sin_mayusculas = False
+    if cwd_windows or (cwd and perfil_de_ruta(os.fspath(cwd)) is not None and es_wsl(env)):
+        # Sesión de Claude Code para Windows: "~" es el perfil de Windows (no el
+        # HOME de WSL), los patrones pueden venir en forma de Windows y las
+        # rutas de Windows no distinguen mayúsculas.
+        perfil = perfil_de_ruta(os.fspath(cwd)) or perfil_de_ruta(os.fspath(transcript_path))
+        if perfil is not None:
+            home = perfil
+        patrones_excluidos = [ruta_desde_windows(patron, environ=env) for patron in patrones_excluidos]
+        sin_mayusculas = True
 
     base = directorio_autoingesta(raiz, crear=True)
     assert base is not None
@@ -954,9 +1012,11 @@ def capturar_transcripcion(
         if estado.get("excluida"):
             descartar_sesion(base, session_id)
             return {"estado": "excluida", "motivo": "frase"}
+        if proyecto.startswith(PREFIJO_TRABAJO):
+            return {"estado": "excluida", "motivo": "ejecutor"}
         if excluido_por_archivo(cwd, home):
             return {"estado": "excluida", "motivo": "archivo"}
-        if excluido_por_proyecto(cwd, config["proyectos_excluidos"], home):
+        if excluido_por_proyecto(cwd, patrones_excluidos, home, sin_mayusculas=sin_mayusculas):
             return {"estado": "excluida", "motivo": "proyecto"}
 
         turnos = turnos_claude_code(data)
@@ -1084,20 +1144,175 @@ def interprete_cli(environ: Mapping[str, str]) -> Optional[str]:
     return None
 
 
+POWERSHELL_WSL = "c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe"
+# Solo se espera a powershell.exe para detectar un fallo inmediato: el hook de
+# SessionEnd tiene un presupuesto corto (1,5 s por defecto) y Start-Process
+# sigue adelante aunque el hook termine.
+ESPERA_POWERSHELL = 0.3
+# Variables de Linux que el ejecutor lanzado desde Windows recibe de forma
+# explícita: ``wsl.exe --exec`` arranca con el entorno mínimo de init, sin el
+# del hook (PATH de usuario, CLAUDE_CONFIG_DIR, idioma...).
+_ENTORNO_EJECUTOR_WINDOWS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "CLAUDE_CONFIG_DIR", "TMPDIR")
+_COMILLAS_POWERSHELL = ("'", "‘", "’", "‚", "‛")
+
+
+def citar_windows(argumento: str) -> str:
+    """Cita un argumento con las reglas de ``CommandLineToArgvW`` (las de MSVCRT)."""
+
+    if argumento and not any(c in argumento for c in ' \t\n\v"'):
+        return argumento
+    partes = ['"']
+    barras = 0
+    for caracter in argumento:
+        if caracter == "\\":
+            barras += 1
+            continue
+        if caracter == '"':
+            partes.append("\\" * (barras * 2 + 1) + '"')
+        else:
+            partes.append("\\" * barras + caracter)
+        barras = 0
+    partes.append("\\" * (barras * 2) + '"')
+    return "".join(partes)
+
+
+def _literal_powershell(texto: str) -> str:
+    """Cadena entre comillas simples de PowerShell (también las tipográficas se duplican)."""
+
+    for comilla in _COMILLAS_POWERSHELL:
+        texto = texto.replace(comilla, comilla * 2)
+    return "'" + texto + "'"
+
+
+def buscar_powershell(environ: Mapping[str, str], *, existe: Any = None) -> Optional[str]:
+    """``powershell.exe`` de Windows visto desde WSL, o None si no hay interoperabilidad."""
+
+    import shutil
+
+    comprobar = os.path.isfile if existe is None else existe
+    ruta = montaje_actual().rstrip("/") + "/" + POWERSHELL_WSL
+    if comprobar(ruta):
+        return ruta
+    return shutil.which("powershell.exe", path=environ.get("PATH"))
+
+
+def comando_lanzador_windows(
+    comando_linux: List[str],
+    *,
+    distro: Optional[str],
+    powershell: str,
+    entorno: Optional[Mapping[str, str]] = None,
+) -> List[str]:
+    """Comando que lanza ``comando_linux`` en un ``wsl.exe`` propio, oculto y desacoplado.
+
+    Se ejecuta desde WSL por interoperabilidad: ``powershell.exe`` arranca con
+    ``Start-Process`` (oculto) ``conhost.exe --headless wsl.exe -d <distro>
+    --exec ...``, el mismo envoltorio sin ventanas que usa la tarea de
+    respaldo, y termina enseguida. Así el ejecutor no depende del ``wsl.exe``
+    del hook, que se cierra al terminar este. El script va en
+    ``-EncodedCommand`` (UTF-16LE en base64) para que ninguna comilla ni
+    espacio de las rutas pase por otra capa de interpretación.
+    """
+
+    import base64
+
+    asignaciones = [f"{clave}={valor}" for clave, valor in (entorno or {}).items() if "=" not in clave]
+    previo = ["/usr/bin/env"] + asignaciones if asignaciones else []
+    argumentos = (["-d", distro] if distro else []) + ["--exec"] + previo + list(comando_linux)
+    linea = " ".join(citar_windows(argumento) for argumento in argumentos)
+    script = (
+        "$ErrorActionPreference = 'Stop'\n"
+        "$ProgressPreference = 'SilentlyContinue'\n"
+        "$windows = if ($env:WINDIR) { $env:WINDIR } elseif ($env:SystemRoot) { $env:SystemRoot } else { 'C:\\Windows' }\n"
+        "$wsl = Join-Path $windows 'System32\\wsl.exe'\n"
+        "$conhost = Join-Path $windows 'System32\\conhost.exe'\n"
+        "$argumentos = '--headless \"' + $wsl + '\" ' + " + _literal_powershell(linea) + "\n"
+        "Start-Process -WindowStyle Hidden -FilePath $conhost -ArgumentList $argumentos\n"
+    )
+    codificado = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
+    return [powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", codificado]
+
+
+def _lanzar_desde_windows(
+    base: Path,
+    comando: List[str],
+    *,
+    environ: Mapping[str, str],
+    lanzador: Any,
+    powershell: str,
+) -> bool:
+    """Lanza ``comando`` (de Linux) desde Windows. False si no se pudo."""
+
+    lanzamiento = comando_lanzador_windows(
+        comando,
+        distro=environ.get("WSL_DISTRO_NAME") or None,
+        powershell=powershell,
+        entorno={clave: environ[clave] for clave in _ENTORNO_EJECUTOR_WINDOWS if environ.get(clave)},
+    )
+    inicio = time.monotonic()
+    unidad_c = montaje_actual().rstrip("/") + "/c"
+    fd = abrir_log(base)
+    try:
+        proceso = lanzador(
+            lanzamiento,
+            stdin=subprocess.DEVNULL,
+            stdout=fd,
+            stderr=fd,
+            # Carpeta actual en un disco de Windows: con "/" PowerShell
+            # arrancaría en una ruta UNC (\\wsl.localhost\...).
+            cwd=unidad_c if os.path.isdir(unidad_c) else "/",
+            close_fds=True,
+            start_new_session=True,
+        )
+    except OSError as exc:
+        registrar(base, f"aviso WSL_INTEROP_UNAVAILABLE: no se pudo lanzar powershell.exe: {exc}")
+        return False
+    finally:
+        os.close(fd)
+    # Solo un instante para detectar un fallo inmediato: no se espera a que
+    # PowerShell termine (arrancarlo en frío puede tardar segundos).
+    esperar = getattr(proceso, "wait", None)
+    codigo = None
+    if esperar is not None:
+        try:
+            codigo = esperar(timeout=ESPERA_POWERSHELL)
+        except subprocess.TimeoutExpired:
+            codigo = None
+    if codigo not in (0, None):
+        registrar(base, f"aviso WSL_INTEROP_FAILED: powershell.exe terminó con el código {codigo}")
+        return False
+    registrar(base, f"ejecutor lanzado desde Windows (powershell.exe, {int((time.monotonic() - inicio) * 1000)} ms)")
+    return True
+
+
 def lanzar_ejecutor_desacoplado(
     vault: "str | os.PathLike[str] | Path",
     *,
     espera: int,
     environ: Optional[Mapping[str, str]] = None,
     popen: Any = None,
+    wsl: Optional[bool] = None,
+    powershell: Optional[str] = None,
+    windows: Optional[bool] = None,
 ) -> bool:
-    """Lanza ``autoingesta ejecutar`` en segundo plano si no hay uno vivo."""
+    """Lanza ``autoingesta ejecutar`` en segundo plano si no hay uno vivo.
 
+    Solo en modo Windows (Claude Code para Windows con el intermediario:
+    ``windows`` None lo deduce de ``config.json`` con ``modo_windows``) el
+    ejecutor se lanza desde Windows en un ``wsl.exe`` propio y sin ventana
+    (ver ``comando_lanzador_windows``): un proceso en segundo plano lanzado
+    dentro de WSL puede morir cuando termina el ``wsl.exe`` del hook. Si la
+    interoperabilidad con Windows no está disponible, se lanza dentro de WSL y
+    se registra un aviso. Con Claude Code de Linux dentro de WSL (rama 2C) se
+    lanza dentro de WSL, como en Linux, y hereda el entorno del hook.
+    """
+
+    env_origen: Mapping[str, str] = os.environ if environ is None else environ
     raiz = canonical(vault)
     base = directorio_autoingesta(raiz, crear=False)
     if base is None or ejecutor_vivo(base):
         return False
-    interprete = interprete_cli(os.environ if environ is None else environ)
+    interprete = interprete_cli(env_origen)
     if interprete is None:
         registrar(base, "error PYTHON_TOO_OLD: el ejecutor necesita Python 3.11 o superior en el PATH")
         return False
@@ -1112,6 +1327,23 @@ def lanzar_ejecutor_desacoplado(
         "--esperar",
         str(espera),
     ]
+    if windows is None:
+        try:
+            config = cargar_config(raiz)
+        except AutoingestaError:
+            config = None
+        windows = config is not None and modo_windows(config, env_origen, wsl=wsl)
+    if windows:
+        ejecutable = powershell or buscar_powershell(env_origen)
+        if ejecutable is not None and _lanzar_desde_windows(
+            base, comando, environ=env_origen, lanzador=lanzador, powershell=ejecutable
+        ):
+            return True
+        registrar(
+            base,
+            "aviso WSL_INTEROP_UNAVAILABLE: el ejecutor se lanza dentro de WSL y puede "
+            "terminar al cerrarse la sesión de WSL",
+        )
     opciones: Dict[str, Any] = {"close_fds": True}
     if os.name == "nt":
         opciones["creationflags"] = getattr(subprocess, "DETACHED_PROCESS", 0x8) | getattr(
@@ -1119,7 +1351,7 @@ def lanzar_ejecutor_desacoplado(
         )
     else:
         opciones["start_new_session"] = True
-    env = dict(os.environ if environ is None else environ)
+    env = dict(env_origen)
     fd = abrir_log(base)
     try:
         lanzador(
@@ -1178,6 +1410,9 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
             return 0
         if not isinstance(cwd, str) or not cwd:
             cwd = None
+        transcript_path = ruta_desde_windows(transcript_path, environ=environ)
+        if cwd is not None:
+            cwd = ruta_desde_windows(cwd, environ=environ)
         try:
             seleccion = resolve_vault_root(
                 None,
@@ -1203,7 +1438,11 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
         if config["ejecutar_automaticamente"] and evento == "SessionEnd":
             if listar_elementos(base, PENDIENTE) or hay_recapturas(base):
                 lanzar_ejecutor_desacoplado(
-                    raiz, espera=config["espera_segundos"], environ=environ, popen=popen
+                    raiz,
+                    espera=config["espera_segundos"],
+                    environ=environ,
+                    popen=popen,
+                    windows=modo_windows(config, environ),
                 )
     except AutoingestaError as exc:
         registrar(base, f"error {exc.code}: {exc}")
@@ -1228,6 +1467,8 @@ MAX_SUFIJO_REINTENTO = 999
 # apply) y utilidades de hash; ver ``herramientas_agente``.
 HERRAMIENTAS_AGENTE = "Read,Grep,Glob,Bash(shasum:*),Bash(sha256sum:*),Bash(test:*)"
 HERRAMIENTAS_PROHIBIDAS = "NotebookEdit,WebFetch,WebSearch"
+# En modo Windows, Read, Grep y Glob no se conceden sin alcance (ver plan_agente).
+HERRAMIENTAS_AGENTE_WINDOWS = "Bash(shasum:*),Bash(sha256sum:*),Bash(test:*)"
 # Ejecutables aceptados en ``agente.comando``. Otro comando solo se admite con
 # CLAUDE_OBSIDIAN_AUTOINGESTA_AGENTE_PRUEBA=1 en el entorno (pruebas).
 EJECUTABLES_AGENTE = frozenset({"claude", "claude.exe", "claude.cmd"})
@@ -1256,6 +1497,10 @@ _ENTORNO_AGENTE = frozenset({
     "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
     "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "USERPROFILE",
 })
+# Variables de la sesión de Claude Code que lanzó el hook: el agente es otra
+# sesión y no debe heredarlas aunque entren por prefijo.
+_ENTORNO_SESION = frozenset({"CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_SSE_PORT", "CLAUDE_PROJECT_DIR",
+                             "CLAUDE_PLUGIN_ROOT", "CLAUDE_ENV_FILE", "CLAUDE_OBSIDIAN_AUTOINGESTA"})
 _PREFIJOS_ENTORNO_AGENTE = ("LC_", "XDG_", "ANTHROPIC_", "CLAUDE_CODE_", "AWS_", "CLOUD_ML_", "VERTEX_", "GOOGLE_")
 _LINEA_RESULTADO = re.compile(r"^\s*RESULTADO:\s*(\S+)(?:\s+(\S+))?\s*$", re.M)
 _CODIGO_ERROR = re.compile(r"^[A-Z][A-Z0-9_]{2,63}$")
@@ -1428,11 +1673,25 @@ def _cola(texto: str, limite: int = MAX_SALIDA_LOG) -> str:
 
 
 def _decodificar(valor: Any) -> str:
+    """Decodifica la salida del agente con tolerancia.
+
+    ``claude.exe`` lanzado desde WSL puede devolver UTF-16LE (con o sin BOM) y
+    finales de línea CRLF; ambos se normalizan.
+    """
+
     if valor is None:
         return ""
-    if isinstance(valor, bytes):
-        return valor.decode("utf-8", "replace")
-    return str(valor)
+    if isinstance(valor, (bytes, bytearray)):
+        data = bytes(valor)
+        if data.startswith(b"\xff\xfe"):
+            texto = data[2:].decode("utf-16-le", "replace")
+        elif len(data) >= 4 and data[1:2] == b"\x00" and data[3:4] == b"\x00" and data[0:1] != b"\x00":
+            texto = data.decode("utf-16-le", "replace")
+        else:
+            texto = data.decode("utf-8", "replace")
+    else:
+        texto = str(valor)
+    return texto.replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _terminar_grupo(proceso: Any) -> None:
@@ -1454,11 +1713,14 @@ def lanzar_agente(
     cwd: Path,
     env: Mapping[str, str],
     timeout: float,
+    al_agotar: Any = None,
 ) -> Tuple[Optional[int], str]:
     """Ejecuta el agente sin interfaz. Devuelve ``(código, salida)``.
 
     El código es None si se agotó el tiempo o no se pudo lanzar. El agente corre
-    en su propia sesión para poder terminar todo su grupo al agotarse el tiempo.
+    en su propia sesión para poder terminar todo su grupo al agotarse el tiempo;
+    ``al_agotar`` se llama después (en modo Windows termina el árbol de
+    ``claude.exe``, que ``os.killpg`` no alcanza).
     """
 
     opciones: Dict[str, Any] = {}
@@ -1483,6 +1745,8 @@ def lanzar_agente(
         salida, _ = proceso.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         _terminar_grupo(proceso)
+        if al_agotar is not None:
+            al_agotar()
         try:
             salida, _ = proceso.communicate(timeout=10)
         except subprocess.TimeoutExpired:
@@ -1493,14 +1757,15 @@ def lanzar_agente(
 
 def construir_prompt(
     *,
-    vault: Path,
-    spool: Path,
+    vault: "Path | str",
+    spool: "Path | str",
     metadatos: Mapping[str, Any],
     operation_id: str,
-    politica: Path,
+    politica: "Path | str",
     politica_sha: str,
-    trabajo: Path,
+    trabajo: "Path | str",
     python: str = "python3",
+    cli: "Path | str | None" = None,
 ) -> str:
     from .autoingesta_politica import approval_basis
     from .ledgers import stable_source_id
@@ -1515,7 +1780,7 @@ def construir_prompt(
         source_id=stable_source_id("file", metadatos["destino_raw"], metadatos["sha256_markdown"]),
         politica=politica,
         trabajo=trabajo,
-        cli=SCRIPT_CLI,
+        cli=SCRIPT_CLI if cli is None else cli,
         approval_basis=json.dumps(approval_basis(politica_sha), sort_keys=True),
     )
 
@@ -1577,10 +1842,29 @@ def validar_comando_agente(config: Mapping[str, Any], environ: Mapping[str, str]
                 "AGENT_COMMAND_NOT_ALLOWED", f"agente: la opción {argumento.split('=')[0]} no está permitida"
             )
     ejecutable = os.path.basename(agente["comando"][0].replace("\\", "/"))
-    if ejecutable not in EJECUTABLES_AGENTE and environ.get(ENV_AGENTE_PRUEBA) != "1":
+    if ejecutable.lower().endswith((".exe", ".cmd")):
+        # En Windows los nombres de archivo no distinguen mayúsculas.
+        ejecutable = ejecutable.lower()
+    prueba = environ.get(ENV_AGENTE_PRUEBA) == "1"
+    if ejecutable not in EJECUTABLES_AGENTE and not prueba:
         raise AutoingestaError(
             "AGENT_COMMAND_NOT_ALLOWED", "agente.comando debe ejecutar claude (Claude Code)"
         )
+    # agente.windows y el ejecutable deben coincidir: las reglas de permisos se
+    # escriben en la forma de rutas del Claude Code que corre (//c/... para el
+    # de Windows, //mnt/c/... para el de Linux) y una mezcla no coincidiría.
+    forzado = agente.get("windows")
+    if isinstance(forzado, bool) and not prueba:
+        es_exe = ejecutable.endswith(".exe")
+        if forzado and not es_exe:
+            raise AutoingestaError(
+                "AGENT_COMMAND_NOT_ALLOWED", "agente.windows es true pero agente.comando no es claude.exe"
+            )
+        if not forzado and es_exe and es_wsl(environ):
+            raise AutoingestaError(
+                "AGENT_COMMAND_NOT_ALLOWED",
+                "agente.windows es false pero agente.comando es claude.exe de Windows: quita agente.windows",
+            )
 
 
 def entorno_agente(environ: Mapping[str, str], raiz: Path) -> Dict[str, str]:
@@ -1592,11 +1876,13 @@ def entorno_agente(environ: Mapping[str, str], raiz: Path) -> Dict[str, str]:
         env = {
             clave: valor
             for clave, valor in environ.items()
-            if clave in _ENTORNO_AGENTE or clave.startswith(_PREFIJOS_ENTORNO_AGENTE)
+            if (clave in _ENTORNO_AGENTE or clave.startswith(_PREFIJOS_ENTORNO_AGENTE))
+            and clave not in _ENTORNO_SESION
         }
+    for clave in _ENTORNO_SESION:
+        env.pop(clave, None)
     env[ENV_EJECUTOR] = "1"
     env[ENV_VAULT] = str(raiz)
-    env.pop(ENV_LLAVE, None)
     return env
 
 
@@ -1629,6 +1915,454 @@ def comando_agente(
             str(vault),
         ]
     return comando
+
+
+# ---------------------------------------------------------------------------
+# Agente de Windows desde WSL (Claude Code para Windows con el intermediario)
+
+
+def modo_windows(config: Mapping[str, Any], environ: Mapping[str, str], *, wsl: Optional[bool] = None) -> bool:
+    """True si el agente es ``claude.exe`` de Windows lanzado desde WSL.
+
+    ``agente.windows`` lo fuerza (true) o lo impide (false); sin esa clave se
+    usa el modo Windows si ``agente.comando[0]`` termina en ``.exe`` y el
+    proceso corre en WSL. ``validar_comando_agente`` rechaza las combinaciones
+    incoherentes (``windows`` true con un ``claude`` de Linux, o false con
+    ``claude.exe`` en WSL) antes de lanzar el agente.
+    """
+
+    agente = config["agente"]
+    if isinstance(agente.get("windows"), bool):
+        return agente["windows"]
+    if not agente["comando"][0].lower().endswith(".exe"):
+        return False
+    return es_wsl(environ) if wsl is None else wsl
+
+
+_CMD_WSL = "c/Windows/System32/cmd.exe"
+_CODIFICACIONES_CONSOLA = ("utf-8", "cp850", "cp437", "cp1252")
+
+
+def perfil_windows(
+    environ: Mapping[str, str],
+    *,
+    montaje: Optional[str] = None,
+    ejecutar: Any = None,
+) -> Optional[Path]:
+    """Carpeta del perfil de Windows (``%USERPROFILE%``) vista desde WSL, o None.
+
+    Usa ``cmd.exe /c echo %USERPROFILE%`` por interoperabilidad, con tiempo
+    límite; cualquier fallo devuelve None.
+    """
+
+    import shutil
+
+    montaje = montaje_actual(montaje)
+    cmd = montaje.rstrip("/") + "/" + _CMD_WSL
+    if not os.path.isfile(cmd):
+        cmd = shutil.which("cmd.exe", path=environ.get("PATH")) or ""
+    if not cmd:
+        return None
+    correr = subprocess.run if ejecutar is None else ejecutar
+    unidad_c = montaje.rstrip("/") + "/c"
+    try:
+        corrida = correr(
+            [cmd, "/d", "/c", "echo", "%USERPROFILE%"],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            cwd=unidad_c if os.path.isdir(unidad_c) else None,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    salida = getattr(corrida, "stdout", b"") or b""
+    if isinstance(salida, str):
+        salida = salida.encode("utf-8")
+    for codificacion in _CODIFICACIONES_CONSOLA:
+        try:
+            texto = salida.decode(codificacion)
+        except UnicodeDecodeError:
+            continue
+        lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
+        if not lineas or "%" in lineas[-1]:
+            return None
+        linux = ruta_desde_windows(lineas[-1], environ=environ, plataforma="linux", montaje=montaje)
+        if linux != lineas[-1] and os.path.isdir(linux):
+            return Path(linux)
+    return None
+
+
+def temporal_windows(
+    config: Mapping[str, Any],
+    environ: Mapping[str, str],
+    *,
+    montaje: Optional[str] = None,
+    ejecutar: Any = None,
+) -> Path:
+    """``%LOCALAPPDATA%\\Temp`` del perfil de Windows, visto desde WSL.
+
+    El directorio de trabajo del agente debe estar en el disco de Windows para
+    que ``claude.exe`` pueda usarlo como carpeta actual. Primero se deduce del
+    ``claude.exe`` de ``<perfil>\\.local\\bin``; si no, se pregunta a Windows.
+    """
+
+    candidatos: List[Path] = []
+    ejecutable = Path(config["agente"]["comando"][0])
+    if ejecutable.is_absolute() and ejecutable.parent.name == "bin" and ejecutable.parent.parent.name == ".local":
+        candidatos.append(ejecutable.parents[2] / "AppData" / "Local" / "Temp")
+    for candidato in candidatos:
+        if candidato.is_dir() and ruta_a_windows(candidato, montaje=montaje) is not None:
+            return candidato
+    perfil = perfil_windows(environ, montaje=montaje, ejecutar=ejecutar)
+    if perfil is not None:
+        candidato = perfil / "AppData" / "Local" / "Temp"
+        if candidato.is_dir():
+            return candidato
+    raise AutoingestaError(
+        "AGENT_WINDOWS_UNAVAILABLE",
+        "no se encontró la carpeta temporal de Windows (%LOCALAPPDATA%\\Temp) desde WSL",
+    )
+
+
+def _forma_windows(ruta: "Path | str", montaje: Optional[str], separador: str = "/") -> str:
+    """Ruta de Windows de una ruta de ``/mnt/<unidad>``; error si no está en un disco de Windows."""
+
+    convertida = ruta_a_windows(ruta, montaje=montaje, separador=separador)
+    if convertida is None:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE",
+            f"la ruta no está en un disco de Windows ({montaje_actual(montaje)}/<unidad>): {ruta}",
+        )
+    return convertida
+
+
+# Envoltorio de Windows para claude.exe. claude.exe lanzado directamente por
+# interoperabilidad heredaría el entorno de Windows del wsl.exe que lo aloja
+# (el de la sesión de Claude Code que disparó el hook: CLAUDECODE,
+# CLAUDE_CODE_ENTRYPOINT, CLAUDE_PROJECT_DIR, claves del usuario...), porque
+# WSLENV solo añade variables. Matarlo al agotarse el tiempo tampoco serviría:
+# os.killpg solo alcanza al proceso de Linux que hace de puente, no a
+# claude.exe ni a sus hijos (Git Bash, python3.exe, wsl.exe). El envoltorio,
+# que corre en Windows:
+# - lee los datos del lanzamiento de ARCHIVO_ENVOLTORIO (en el directorio de
+#   trabajo, que es su carpeta actual) y lo borra;
+# - construye el entorno de claude.exe desde cero con una lista blanca;
+# - aplica el tiempo límite en Windows y, si se agota, termina el árbol con
+#   ``taskkill /T /F`` y lo marca con AGENT_TIMEOUT y el código 124;
+# - devuelve la salida en UTF-8 y el código de salida de claude.exe.
+ARCHIVO_ENVOLTORIO = ".claude-obsidian-agente.json"
+CODIGO_TIEMPO_AGOTADO_WINDOWS = 124
+# Margen del tiempo límite del lado de Linux sobre el del envoltorio.
+MARGEN_TIEMPO_WINDOWS = 120
+ENVOLTORIO_WINDOWS = r"""$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$utf8 = New-Object System.Text.UTF8Encoding $false
+function Escribir([string]$texto) {
+  $bytes = $utf8.GetBytes($texto)
+  $salida = [Console]::OpenStandardOutput()
+  $salida.Write($bytes, 0, $bytes.Length)
+  $salida.Flush()
+}
+try {
+  $dir = [Environment]::CurrentDirectory
+  $archivo = Join-Path $dir '.claude-obsidian-agente.json'
+  $datos = [IO.File]::ReadAllText($archivo, $utf8) | ConvertFrom-Json
+  Remove-Item -LiteralPath $archivo -Force
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = [string]$datos.exe
+  $psi.Arguments = [string]$datos.argumentos
+  $psi.WorkingDirectory = $dir
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.RedirectStandardInput = $true
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = $utf8
+  $psi.StandardErrorEncoding = $utf8
+  $conservar = @{}
+  foreach ($n in $datos.conservar) { $conservar[([string]$n).ToUpperInvariant()] = $true }
+  $quitar = @{}
+  foreach ($n in $datos.quitar) { $quitar[([string]$n).ToUpperInvariant()] = $true }
+  $entorno = $psi.EnvironmentVariables
+  foreach ($clave in @($entorno.Keys)) {
+    $mayus = ([string]$clave).ToUpperInvariant()
+    $mantener = $conservar.ContainsKey($mayus)
+    if (-not $mantener) {
+      foreach ($p in $datos.prefijos) { if ($mayus.StartsWith(([string]$p).ToUpperInvariant())) { $mantener = $true; break } }
+    }
+    if ($quitar.ContainsKey($mayus)) { $mantener = $false }
+    if (-not $mantener) { $entorno.Remove($clave) }
+  }
+  foreach ($p in $datos.entorno.PSObject.Properties) { $entorno[$p.Name] = [string]$p.Value }
+  $proceso = [System.Diagnostics.Process]::Start($psi)
+} catch {
+  Escribir ('AGENT_UNAVAILABLE: ' + $_.Exception.Message + "`n")
+  exit 127
+}
+$proceso.StandardInput.Close()
+$out = $proceso.StandardOutput.ReadToEndAsync()
+$err = $proceso.StandardError.ReadToEndAsync()
+$marca = ''
+if ($proceso.WaitForExit([int]$datos.timeout_ms)) {
+  $proceso.WaitForExit()
+  $codigo = $proceso.ExitCode
+} else {
+  $taskkill = Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'
+  & $taskkill /T /F /PID $proceso.Id 2>&1 | Out-Null
+  [void]$proceso.WaitForExit(30000)
+  $codigo = 124
+  $marca = "`nAGENT_TIMEOUT`n"
+}
+$texto = ''
+if ($out.Wait(10000)) { $texto += $out.Result }
+if ($err.Wait(10000)) { $texto += $err.Result }
+Escribir ($texto + $marca)
+exit $codigo
+"""
+# Variables de Windows que conserva claude.exe (sin distinguir mayúsculas);
+# más los prefijos de _PREFIJOS_ENTORNO_AGENTE.
+_ENTORNO_WINDOWS = (
+    "ALLUSERSPROFILE", "APPDATA", "COMMONPROGRAMFILES", "COMMONPROGRAMFILES(X86)", "COMMONPROGRAMW6432",
+    "COMPUTERNAME", "COMSPEC", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "LOGONSERVER", "NUMBER_OF_PROCESSORS",
+    "OS", "PATH", "PATHEXT", "PROCESSOR_ARCHITECTURE", "PROCESSOR_IDENTIFIER", "PROCESSOR_LEVEL",
+    "PROCESSOR_REVISION", "PROGRAMDATA", "PROGRAMFILES", "PROGRAMFILES(X86)", "PROGRAMW6432", "PUBLIC",
+    "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "TMP", "USERDOMAIN", "USERDOMAIN_ROAMINGPROFILE", "USERNAME",
+    "USERPROFILE", "WINDIR", "TZ", "LANG", "CLAUDE_CONFIG_DIR", "NODE_EXTRA_CA_CERTS", "SSL_CERT_FILE",
+    "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY",
+    # El intermediario python3 (anexo F) las lee para elegir la distribución y el
+    # Python de WSL; sin ellas, el workflow inspect/apply del agente iría a "Ubuntu".
+    "SEGUNDO_CEREBRO_WSL_DISTRO", "SEGUNDO_CEREBRO_WSL_PYTHON",
+)
+# Variables de Linux que necesita la interoperabilidad: WSL_INTEROP indica el
+# servidor de interoperabilidad del wsl.exe actual (sin ella, init usa otro y
+# el proceso de Windows nacería fuera de la consola oculta del ejecutor).
+_ENTORNO_INTEROP = ("WSL_INTEROP", "WSL_DISTRO_NAME")
+
+
+def comando_envoltorio_windows(powershell: str) -> List[str]:
+    """``powershell.exe`` con ``ENVOLTORIO_WINDOWS`` (en ``-EncodedCommand``: sin comillas que escapar)."""
+
+    import base64
+
+    codificado = base64.b64encode(ENVOLTORIO_WINDOWS.encode("utf-16-le")).decode("ascii")
+    return [powershell, "-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", codificado]
+
+
+def entorno_agente_windows(environ: Mapping[str, str], raiz: Path) -> Dict[str, str]:
+    """Entorno de Linux del ``powershell.exe`` que envuelve a ``claude.exe``.
+
+    No llega nada a Windows por ``WSLENV``: el entorno de ``claude.exe`` lo
+    construye el envoltorio (ver ``datos_envoltorio_windows``). Aquí solo
+    se conservan, además del entorno mínimo, las variables de
+    interoperabilidad (``WSL_INTEROP``, ``WSL_DISTRO_NAME``).
+    """
+
+    env = entorno_agente(environ, raiz)
+    env.pop("WSLENV", None)
+    for clave in _ENTORNO_INTEROP:
+        if environ.get(clave):
+            env[clave] = environ[clave]
+    return env
+
+
+def datos_envoltorio_windows(
+    ejecutable: str, argumentos: List[str], *, vault_windows: str, timeout: int
+) -> Dict[str, Any]:
+    """Datos que el envoltorio lee de ``ARCHIVO_ENVOLTORIO``."""
+
+    return {
+        "exe": ejecutable,
+        "argumentos": " ".join(citar_windows(argumento) for argumento in argumentos),
+        "conservar": list(_ENTORNO_WINDOWS),
+        "prefijos": [p for p in _PREFIJOS_ENTORNO_AGENTE if p not in ("LC_", "XDG_")],
+        "quitar": sorted(_ENTORNO_SESION),
+        "entorno": {ENV_EJECUTOR: "1", ENV_VAULT: vault_windows},
+        "timeout_ms": min(int(timeout) * 1000, 2**31 - 1),
+    }
+
+
+def reglas_raiz_windows(raiz: Path, *, montaje: Optional[str], distro: Optional[str]) -> List[str]:
+    """Reglas ``//...`` de una raíz de Linux tal como la ve ``claude.exe``.
+
+    ``/mnt/c/x`` → ``//c/x``. Una raíz del disco de Linux se ve por UNC, con
+    dos nombres: ``//wsl.localhost/<distro>/...`` y ``//wsl$/<distro>/...``.
+    Lista vacía si no tiene forma de Windows (sin distribución conocida).
+    """
+
+    en_disco = ruta_a_windows(raiz, montaje=montaje, separador="/")
+    if en_disco is not None:
+        return [regla_desde_windows(en_disco)]
+    if not distro:
+        return []
+    cola = str(raiz).replace("\\", "/").strip("/")
+    return [f"//{servidor}/{distro}" + ("/" + cola if cola else "") for servidor in ("wsl.localhost", "wsl$")]
+
+
+def plan_agente(
+    config: Mapping[str, Any],
+    *,
+    raiz: Path,
+    base: Path,
+    metadatos: Mapping[str, Any],
+    operation_id: str,
+    politica_sha: str,
+    trabajo: Path,
+    environ: Mapping[str, str],
+    windows: bool,
+    montaje: Optional[str] = None,
+    cli: Optional[Path] = None,
+    powershell: Optional[str] = None,
+) -> Tuple[List[str], Dict[str, str]]:
+    """Comando y entorno del agente para un elemento en ``procesando/``.
+
+    En modo Windows todas las rutas del prompt, de ``--add-dir`` y de las
+    reglas de permisos van en forma de Windows: ``C:/...`` en el prompt y en
+    Bash (Git Bash e intermediario las aceptan), ``C:\\...`` en ``--add-dir`` y
+    ``//c/...`` en las reglas ``Edit``/``Read`` (la documentación de permisos
+    de Claude Code: en Windows las rutas se normalizan a ``/c/...`` antes de
+    comparar, y una ruta absoluta en una regla empieza por ``//``). El agente
+    usa ``python3`` (el intermediario), que traduce los argumentos a rutas de
+    WSL; el ``content_file`` del paquete lo traduce la CLI al leerlo.
+
+    Además, en modo Windows:
+    - ``Read``, ``Grep`` y ``Glob`` no se conceden sin alcance: el agente lee
+      sin permiso solo sus directorios de trabajo (el temporal y la bóveda con
+      ``--add-dir``) y la carpeta del plugin. Cualquier otra ruta (también un
+      alias 8.3 o con otras mayúsculas de las transcripciones) necesitaría
+      aprobación, que sin interfaz se deniega. Las denegaciones ``Read`` de las
+      raíces de transcripciones quedan como segunda capa.
+    - Se deniega la herramienta ``PowerShell`` entera.
+    - ``claude.exe`` se lanza con ``ENVOLTORIO_WINDOWS``; el comando devuelto es
+      el de ``powershell.exe`` y los datos van en ``ARCHIVO_ENVOLTORIO``.
+    """
+
+    cli = SCRIPT_CLI if cli is None else cli
+    spool = base / PROCESANDO / (str(metadatos["id"]) + ".md")
+    politica = ruta_politica(base)
+    raices = raices_transcripcion(config, environ)
+    if not windows:
+        env = entorno_agente(environ, raiz)
+        python = python_agente(env)
+        prompt = construir_prompt(
+            vault=raiz,
+            spool=spool,
+            metadatos=metadatos,
+            operation_id=operation_id,
+            politica=politica,
+            politica_sha=politica_sha,
+            trabajo=trabajo,
+            python=python,
+        )
+        return comando_agente(config, prompt, trabajo, python, vault=raiz, raices=raices), env
+
+    ejecutable_ps = powershell or buscar_powershell(environ)
+    if ejecutable_ps is None:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE", "no se encontró powershell.exe: la interoperabilidad con Windows no está disponible"
+        )
+    vault_w = _forma_windows(raiz, montaje)
+    trabajo_w = _forma_windows(trabajo, montaje)
+    cli_w = _forma_windows(cli, montaje)
+    plugin_w = _forma_windows(Path(cli).parent.parent, montaje)
+    python = "python3"
+    prompt = construir_prompt(
+        vault=vault_w,
+        spool=_forma_windows(spool, montaje),
+        metadatos=metadatos,
+        operation_id=operation_id,
+        politica=_forma_windows(politica, montaje),
+        politica_sha=politica_sha,
+        trabajo=trabajo_w,
+        python=python,
+        cli=cli_w,
+    )
+    distro = environ.get("WSL_DISTRO_NAME") or None
+    prohibidas = [HERRAMIENTAS_PROHIBIDAS, "PowerShell", f"Edit({regla_desde_windows(vault_w)}/**)"]
+    for raiz_transcripciones in raices:
+        reglas = reglas_raiz_windows(raiz_transcripciones, montaje=montaje, distro=distro)
+        if not reglas and os.path.lexists(raiz_transcripciones):
+            # Sin forma de Windows no hay regla que la proteja: no se lanza.
+            raise AutoingestaError(
+                "AGENT_WINDOWS_UNAVAILABLE",
+                f"no se puede escribir la regla de lectura de {raiz_transcripciones} para claude.exe "
+                "(falta WSL_DISTRO_NAME)",
+            )
+        prohibidas.extend(f"Read({regla}/**)" for regla in reglas)
+    regla_trabajo = regla_desde_windows(trabajo_w)
+    permitidas = [
+        HERRAMIENTAS_AGENTE_WINDOWS,
+        f"Read({regla_trabajo}/**)",
+        f"Read({regla_desde_windows(vault_w)}/**)",
+        f"Read({regla_desde_windows(plugin_w)}/**)",
+        f"Edit({regla_trabajo}/**)",
+        f'Bash({python} "{cli_w}" workflow inspect:*)',
+        f'Bash({python} "{cli_w}" workflow apply:*)',
+    ]
+    agente = config["agente"]
+    ejecutable = ruta_a_windows(agente["comando"][0], montaje=montaje)
+    if ejecutable is None:
+        if environ.get(ENV_AGENTE_PRUEBA) != "1":
+            raise AutoingestaError(
+                "AGENT_WINDOWS_UNAVAILABLE",
+                f"claude.exe no está en un disco de Windows ({montaje_actual(montaje)}/<unidad>): {agente['comando'][0]}",
+            )
+        ejecutable = agente["comando"][0]
+    argumentos = (
+        list(agente["comando"][1:])
+        + list(agente["argumentos_extra"])
+        + [prompt]
+        + [
+            "--permission-mode",
+            "default",
+            "--allowedTools",
+            ",".join(permitidas),
+            "--disallowedTools",
+            ",".join(prohibidas),
+            "--add-dir",
+            _forma_windows(raiz, montaje, "\\"),
+        ]
+    )
+    datos = datos_envoltorio_windows(
+        ejecutable,
+        argumentos,
+        vault_windows=_forma_windows(raiz, montaje, "\\"),
+        timeout=config["agente"]["timeout_segundos"],
+    )
+    escribir_json_atomico(trabajo, ARCHIVO_ENVOLTORIO, datos)
+    return comando_envoltorio_windows(ejecutable_ps), entorno_agente_windows(environ, raiz)
+
+
+def terminar_claude_windows(operation_id: str, *, powershell: Optional[str], ejecutar: Any = None) -> None:
+    """Respaldo: termina el árbol de ``claude.exe`` de esta operación desde Windows.
+
+    Se usa solo si se agota el tiempo del lado de Linux (el envoltorio no
+    respondió). ``claude.exe`` se identifica por el ``operation_id`` de su
+    línea de órdenes (va en el prompt).
+    """
+
+    if not powershell or not re.fullmatch(r"[A-Za-z0-9_.-]{1,160}", operation_id):
+        return
+    script = (
+        "$ProgressPreference = 'SilentlyContinue'\n"
+        "Get-CimInstance Win32_Process -Filter \"Name='claude.exe'\" | "
+        f"Where-Object {{ $_.CommandLine -and $_.CommandLine.Contains('{operation_id}') }} | "
+        "ForEach-Object { & (Join-Path ([Environment]::SystemDirectory) 'taskkill.exe') /T /F /PID $_.ProcessId 2>&1 | Out-Null }"
+    )
+    import base64
+
+    correr = subprocess.run if ejecutar is None else ejecutar
+    try:
+        correr(
+            [powershell, "-NoProfile", "-NonInteractive", "-EncodedCommand",
+             base64.b64encode(script.encode("utf-16-le")).decode("ascii")],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=60,
+        )
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 def _codigo_de_salida(salida: str, codigo: Optional[int]) -> str:
@@ -1701,6 +2435,160 @@ def _descartar_procesando(base: Path, identificador: str) -> None:
             pass
 
 
+# ---------------------------------------------------------------------------
+# Sesión del agente sin interfaz
+#
+# El ``claude`` (o ``claude.exe``) de la terminal que hace la ingesta tiene su
+# propio inicio de sesión, independiente del de la app de escritorio. Si no
+# tiene sesión o se le venció, cada ingesta fallaría con AGENT_EXIT_1 y
+# gastaría sus intentos. Cuando el agente falla se pregunta a
+# ``<agente> auth status``; si no hay sesión, el elemento vuelve a pendiente/
+# sin contar el intento, el lote se detiene y el estado queda en
+# ``sesion_agente.json`` para ``autoingesta estado`` y ``doctor``.
+
+ERROR_SIN_SESION = "AGENT_NOT_LOGGED_IN"
+ARCHIVO_SESION_AGENTE = "sesion_agente.json"
+ESQUEMA_SESION_AGENTE = "claude-obsidian.autoingesta-sesion-agente.v1"
+SESION_OK = "ok"
+SESION_SIN = "sin_sesion"
+SESION_SIN_COMPROBAR = "sin_comprobar"
+# Estado que devuelve procesar_elemento cuando el agente no tiene sesión.
+ESTADO_SIN_SESION = "sin_sesion"
+TIEMPO_AUTH_STATUS = 30
+_MARCAS_SIN_SESION = ("not logged in", "oauth session expired", "failed to authenticate")
+MENSAJE_SIN_SESION = "El comando claude de la terminal no tiene sesión: ejecuta claude auth login"
+
+
+def mensaje_sin_sesion(windows: bool) -> str:
+    detalle = (
+        " en PowerShell (es el claude.exe de Windows, con un inicio de sesión aparte del de la app de Claude)."
+        if windows
+        else " (es un inicio de sesión aparte del de la app de Claude)."
+    )
+    return MENSAJE_SIN_SESION + detalle + " Las conversaciones esperan en pendiente/ y se guardan en el siguiente intento."
+
+
+def argumentos_auth_status(config: Mapping[str, Any]) -> List[str]:
+    """``agente.comando`` sin ``-p``/``--print`` y con ``auth status``."""
+
+    comando = list(config["agente"]["comando"])
+    return comando[:1] + [a for a in comando[1:] if a not in ("-p", "--print")] + ["auth", "status"]
+
+
+def hay_marca_sin_sesion(texto: str) -> bool:
+    minusculas = texto.lower()
+    return any(marca in minusculas for marca in _MARCAS_SIN_SESION)
+
+
+def interpretar_auth_status(salida: str) -> Optional[bool]:
+    """True si ``auth status`` muestra una sesión, False si no, None si no se sabe."""
+
+    if hay_marca_sin_sesion(salida):
+        return False
+    inicio, fin = salida.find("{"), salida.rfind("}")
+    if 0 <= inicio < fin:
+        try:
+            datos = json.loads(salida[inicio : fin + 1])
+        except ValueError:
+            datos = None
+        if isinstance(datos, dict) and isinstance(datos.get("loggedIn"), bool):
+            return datos["loggedIn"]
+    return None
+
+
+def comprobar_sesion_agente(
+    config: Mapping[str, Any],
+    environ: Mapping[str, str],
+    *,
+    raiz: Path,
+    windows: bool,
+    temporal: Optional[str] = None,
+    powershell: Optional[str] = None,
+    montaje: Optional[str] = None,
+) -> Tuple[Optional[bool], str]:
+    """Ejecuta ``<agente> auth status`` con un tiempo límite corto.
+
+    Usa el mismo lanzamiento que el agente: entorno mínimo y directorio
+    temporal propio; en modo Windows, el envoltorio de PowerShell con su lista
+    blanca de entorno. Devuelve ``(sesión, salida)``; ``sesión`` es None si no
+    se pudo saber (no se pudo lanzar, tiempo agotado, salida desconocida).
+    """
+
+    import shutil
+    import tempfile
+
+    argumentos = argumentos_auth_status(config)
+    limite = max(1, min(TIEMPO_AUTH_STATUS, int(config["agente"]["timeout_segundos"])))
+    try:
+        trabajo = Path(tempfile.mkdtemp(prefix=PREFIJO_TRABAJO, dir=temporal)).resolve()
+    except OSError as exc:
+        return None, f"AGENT_UNAVAILABLE: {exc}"
+    try:
+        if windows:
+            if not powershell:
+                return None, "AGENT_UNAVAILABLE: no se encontró powershell.exe"
+            ejecutable = ruta_a_windows(argumentos[0], montaje=montaje)
+            if ejecutable is None:
+                if environ.get(ENV_AGENTE_PRUEBA) != "1":
+                    return None, "AGENT_UNAVAILABLE: claude.exe no está en un disco de Windows"
+                ejecutable = argumentos[0]
+            datos = datos_envoltorio_windows(
+                ejecutable,
+                argumentos[1:],
+                vault_windows=_forma_windows(raiz, montaje, "\\"),
+                timeout=limite,
+            )
+            escribir_json_atomico(trabajo, ARCHIVO_ENVOLTORIO, datos)
+            comando = comando_envoltorio_windows(powershell)
+            env = entorno_agente_windows(environ, raiz)
+            espera = limite + 30
+        else:
+            comando = argumentos
+            env = entorno_agente(environ, raiz)
+            espera = limite
+        codigo, salida = lanzar_agente(comando, cwd=trabajo, env=env, timeout=espera)
+    except (AutoingestaError, OSError) as exc:
+        return None, f"AGENT_UNAVAILABLE: {exc}"
+    finally:
+        shutil.rmtree(trabajo, ignore_errors=True)
+    if codigo is None:
+        return None, salida
+    return interpretar_auth_status(salida), salida
+
+
+def guardar_sesion_agente(base: Path, estado_sesion: str, *, windows: bool) -> None:
+    valor: Dict[str, Any] = {
+        "schema": ESQUEMA_SESION_AGENTE,
+        "estado": estado_sesion,
+        "en": ahora_iso(),
+        "windows": windows,
+    }
+    if estado_sesion == SESION_SIN:
+        valor["error"] = ERROR_SIN_SESION
+        valor["mensaje"] = mensaje_sin_sesion(windows)
+    try:
+        escribir_json_atomico(base, ARCHIVO_SESION_AGENTE, valor)
+    except (AutoingestaError, OSError) as exc:
+        registrar(base, f"no se pudo guardar {ARCHIVO_SESION_AGENTE}: {exc}")
+
+
+def leer_sesion_agente(base: Path) -> Dict[str, Any]:
+    """Último estado conocido de la sesión del agente, para ``estado`` y ``doctor``."""
+
+    try:
+        bruto = leer_json(base / ARCHIVO_SESION_AGENTE, 64 * 1024)
+    except Exception:
+        bruto = None
+    if not isinstance(bruto, dict) or bruto.get("estado") not in (SESION_OK, SESION_SIN):
+        return {"sesion_agente": SESION_SIN_COMPROBAR}
+    resultado: Dict[str, Any] = {"sesion_agente": bruto["estado"]}
+    if isinstance(bruto.get("en"), str):
+        resultado["sesion_agente_en"] = bruto["en"]
+    if bruto["estado"] == SESION_SIN:
+        resultado["sesion_agente_mensaje"] = mensaje_sin_sesion(bruto.get("windows") is True)
+    return resultado
+
+
 def procesar_elemento(
     raiz: Path,
     base: Path,
@@ -1734,37 +2622,43 @@ def procesar_elemento(
     import tempfile
 
     validar_comando_agente(config, environ)
+    windows = modo_windows(config, environ)
+    # En modo Windows el directorio de trabajo va en el disco de Windows, para
+    # que claude.exe pueda usarlo como carpeta actual.
+    temporal = str(temporal_windows(config, environ)) if windows else None
+    powershell = buscar_powershell(environ) if windows else None
     operation_id = siguiente_operation_id(raiz, identificador)
     meta["operation_id"] = operation_id
     control = _huellas_control(base)
-    trabajo = Path(tempfile.mkdtemp(prefix="claude-obsidian-autoingesta-")).resolve()
+    trabajo = Path(tempfile.mkdtemp(prefix=PREFIJO_TRABAJO, dir=temporal)).resolve()
     try:
-        env = entorno_agente(environ, raiz)
-        python = python_agente(env)
-        prompt = construir_prompt(
-            vault=raiz,
-            spool=spool,
+        comando, env = plan_agente(
+            config,
+            raiz=raiz,
+            base=base,
             metadatos=meta,
             operation_id=operation_id,
-            politica=ruta_politica(base),
             politica_sha=politica_sha,
             trabajo=trabajo,
-            python=python,
+            environ=environ,
+            windows=windows,
+            powershell=powershell,
         )
-        registrar(base, f"agente {identificador} operation_id {operation_id}")
+        registrar(
+            base,
+            f"agente {identificador} operation_id {operation_id}" + (" (claude.exe de Windows)" if windows else ""),
+        )
+        limite = config["agente"]["timeout_segundos"]
         codigo, salida = lanzar_agente(
-            comando_agente(
-                config,
-                prompt,
-                trabajo,
-                python,
-                vault=raiz,
-                raices=raices_transcripcion(config, environ),
-            ),
+            comando,
             cwd=trabajo,
             env=env,
-            timeout=config["agente"]["timeout_segundos"],
+            # En modo Windows el límite lo aplica el envoltorio; este es el respaldo.
+            timeout=limite + MARGEN_TIEMPO_WINDOWS if windows else limite,
+            al_agotar=(lambda: terminar_claude_windows(operation_id, powershell=powershell)) if windows else None,
         )
+        if windows and codigo == CODIGO_TIEMPO_AGOTADO_WINDOWS and salida.rstrip().endswith("AGENT_TIMEOUT"):
+            codigo = None
     finally:
         shutil.rmtree(trabajo, ignore_errors=True)
     registrar(base, f"salida del agente {identificador} (código {codigo}): {_cola(salida)}")
@@ -1782,17 +2676,41 @@ def procesar_elemento(
     recibo = transaccion_completada(raiz, operation_id)
     if recibo is not None:
         _marcar_hecho(base, identificador, meta, recibo)
+        guardar_sesion_agente(base, SESION_OK, windows=windows)
         registrar(base, f"hecho {identificador}")
         return HECHO
     if _codigo_resultado(salida) == "POLICY_REJECTED":
         meta["ultimo_error"] = "POLICY_REJECTED"
         meta["ultimo_error_en"] = ahora_iso()
         mover_elemento(base, identificador, PROCESANDO, REVISION, metadatos=meta)
+        guardar_sesion_agente(base, SESION_OK, windows=windows)
         registrar(base, f"revision {identificador}: la política rechazó el paquete")
         return REVISION
+    codigo_error = _codigo_de_salida(salida, codigo)
+    sin_resultado = _LINEA_RESULTADO.search(salida) is None
+    if (codigo != 0 or sin_resultado) and codigo_error not in ("AGENT_TIMEOUT", "AGENT_UNAVAILABLE"):
+        sesion, salida_auth = comprobar_sesion_agente(
+            config, environ, raiz=raiz, windows=windows, temporal=temporal, powershell=powershell
+        )
+        registrar(base, f"auth status del agente (sesión {sesion}): {_cola(salida_auth, 2048)}")
+        # Una sesión vencida puede seguir apareciendo como iniciada en auth
+        # status: el mensaje del propio agente también cuenta.
+        if sesion is False or (sin_resultado and codigo not in (None, 0) and hay_marca_sin_sesion(salida)):
+            meta["ultimo_error"] = ERROR_SIN_SESION
+            meta["ultimo_error_en"] = ahora_iso()
+            mover_elemento(base, identificador, PROCESANDO, PENDIENTE, metadatos=meta)
+            guardar_sesion_agente(base, SESION_SIN, windows=windows)
+            registrar(
+                base,
+                f"pendiente {identificador}: {ERROR_SIN_SESION}: {mensaje_sin_sesion(windows)} "
+                "(no cuenta como intento; se detiene el lote)",
+            )
+            return ESTADO_SIN_SESION
+        if sesion is True:
+            guardar_sesion_agente(base, SESION_OK, windows=windows)
     intentos = meta.get("intentos")
     meta["intentos"] = (intentos if isinstance(intentos, int) and not isinstance(intentos, bool) else 0) + 1
-    meta["ultimo_error"] = _codigo_de_salida(salida, codigo)
+    meta["ultimo_error"] = codigo_error
     meta["ultimo_error_en"] = ahora_iso()
     destino = FALLIDO if meta["intentos"] >= config["max_intentos"] else PENDIENTE
     mover_elemento(base, identificador, PROCESANDO, destino, metadatos=meta)
@@ -1875,7 +2793,7 @@ def ejecutar(
                     if codigo == "AUTOINGESTA_CONTROL_TAMPERED":
                         estado = REVISION
                         detener = True
-                    elif codigo == "AGENT_COMMAND_NOT_ALLOWED":
+                    elif codigo in ("AGENT_COMMAND_NOT_ALLOWED", "AGENT_WINDOWS_UNAVAILABLE"):
                         try:
                             mover_elemento(base, identificador, PROCESANDO, PENDIENTE)
                         except Exception:
@@ -1884,6 +2802,9 @@ def ejecutar(
                         detener = True
                     else:
                         estado = FALLIDO if _apartar_a_fallido(base, identificador, str(codigo)) else "error"
+                if estado == ESTADO_SIN_SESION:
+                    # Sin sesión fallarían todos: no se gastan los demás.
+                    detener = True
                 procesados.append({"id": identificador, "estado": estado})
                 if detener:
                     break
@@ -1899,6 +2820,7 @@ def ejecutar(
         "recapturas": recapturas,
         "reinicios_espera": reinicios,
         "contadores": contar_elementos(base),
+        **leer_sesion_agente(base),
     }
 
 
@@ -2011,29 +2933,119 @@ def comprobar_git(vault: "str | os.PathLike[str] | Path", *, corregir: bool = Fa
     return resultado
 
 
-def activar(vault: "str | os.PathLike[str] | Path", *, ejecutar_automaticamente: Optional[bool] = None) -> Dict[str, Any]:
-    """Crea (sin sobrescribir) ``config.json`` y ``politica.json`` y habilita la bóveda."""
+def activar(
+    vault: "str | os.PathLike[str] | Path",
+    *,
+    ejecutar_automaticamente: Optional[bool] = None,
+    raices_transcripciones: Optional[List[str]] = None,
+    environ: Optional[Mapping[str, str]] = None,
+    wsl: Optional[bool] = None,
+    montaje: Optional[str] = None,
+    ejecutar: Any = None,
+    windows: bool = False,
+) -> Dict[str, Any]:
+    """Crea (sin sobrescribir) ``config.json`` y ``politica.json`` y habilita la bóveda.
+
+    ``raices_transcripciones`` añade raíces de transcripciones (una ruta de
+    Windows se traduce a su forma de WSL).
+
+    ``windows`` (``activar --windows``, solo dentro de WSL) prepara la bóveda
+    para Claude Code para Windows (la pestaña Code de la app o ``claude.exe``
+    con el intermediario ``python3``): añade la carpeta ``<perfil de
+    Windows>/.claude/projects``, donde guarda las transcripciones, usa
+    ``<perfil>/.local/bin/claude.exe`` como agente si ``agente.comando`` es el
+    de por defecto y devuelve las variables en forma de Windows. Es explícito
+    porque dentro de WSL también puede correr Claude Code de Linux (rama 2C),
+    que necesita la configuración de Linux. Exige que la bóveda esté en un
+    disco de Windows (``/mnt/<unidad>``). En una configuración existente solo
+    se añade lo que falta; las demás claves se conservan.
+    """
 
     from .autoingesta_politica import politica_por_defecto
 
+    env: Mapping[str, str] = os.environ if environ is None else environ
     raiz = canonical(vault)
-    base = directorio_autoingesta(raiz, crear=True)
-    assert base is not None
-    for estado in ESTADOS:
-        directorio_estado(base, estado, crear=True)
-    bruto = _leer_config_bruta(base)
+    existente = directorio_autoingesta(raiz)
+    bruto = _leer_config_bruta(existente) if existente is not None else None
     creada = bruto is None
     if bruto is None:
         bruto = config_por_defecto()
     bruto["enabled"] = True
     if ejecutar_automaticamente is not None:
         bruto["ejecutar_automaticamente"] = ejecutar_automaticamente
+
+    mensajes: List[str] = []
+    en_wsl = es_wsl(env) if wsl is None else wsl
+    vault_windows = ruta_a_windows(raiz, montaje=montaje) if windows else None
+    if windows and not en_wsl:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE", "--windows solo se usa dentro de WSL (con el intermediario python3)"
+        )
+    if windows and vault_windows is None:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE",
+            f"con Claude Code para Windows la bóveda debe estar en un disco de Windows "
+            f"({montaje_actual(montaje)}/<unidad>/...): {raiz}",
+        )
+    candidatas = [ruta_desde_windows(r, environ=env, montaje=montaje) for r in (raices_transcripciones or [])]
+    perfil = perfil_windows(env, montaje=montaje, ejecutar=ejecutar) if windows else None
+    agente = dict(bruto.get("agente") or {})
+    actual = list(agente.get("comando", CONFIG_POR_DEFECTO["agente"]["comando"]))
+    agente_windows = None
+    if windows:
+        if perfil is None:
+            raise AutoingestaError(
+                "AGENT_WINDOWS_UNAVAILABLE",
+                "no se pudo obtener la carpeta del perfil de Windows desde WSL (cmd.exe por interoperabilidad)",
+            )
+        candidatas.append(str(perfil / ".claude" / "projects"))
+        exe = perfil / ".local" / "bin" / "claude.exe"
+        if actual == CONFIG_POR_DEFECTO["agente"]["comando"]:
+            if not exe.is_file():
+                raise AutoingestaError(
+                    "AGENT_WINDOWS_UNAVAILABLE",
+                    f"no existe {exe}: instala Claude Code para Windows o pon la ruta de claude.exe en "
+                    "agente.comando de config.json",
+                )
+            agente["comando"] = [str(exe), "-p"]
+            bruto["agente"] = agente
+            agente_windows = str(exe)
+            mensajes.append(f"agente.comando usa Claude Code para Windows: {exe}")
+        elif not actual[0].lower().endswith(".exe"):
+            mensajes.append(
+                f"agente.comando ya tenía otro valor ({actual[0]}) y no se cambió: para Claude Code para Windows "
+                f"debe ser [\"{exe}\", \"-p\"]."
+            )
+    elif en_wsl:
+        mensajes.append(
+            "Configurada para Claude Code de Linux dentro de WSL. Si usas Claude Code para Windows "
+            "(la pestaña Code de la app), repite con --windows."
+        )
+    raices = list(bruto.get("transcript_roots", CONFIG_POR_DEFECTO["transcript_roots"]))
+    añadidas = []
+    for candidata in candidatas:
+        if candidata and candidata not in raices and candidata not in añadidas:
+            añadidas.append(candidata)
+    if añadidas:
+        bruto["transcript_roots"] = raices + añadidas
+        mensajes.append(
+            ("Se añadieron" if not creada else "Raíces de transcripciones añadidas:")
+            + " " + ", ".join(añadidas)
+            + ("" if creada else " a transcript_roots, sin cambiar las demás claves de config.json")
+        )
+
+    validar_config(bruto)
+    # Solo ahora, con todo comprobado, se crea la carpeta de la autoingesta.
+    base = directorio_autoingesta(raiz, crear=True)
+    assert base is not None
+    for estado in ESTADOS:
+        directorio_estado(base, estado, crear=True)
     escribir_json_atomico(base, ARCHIVO_CONFIG, bruto)
     politica_creada = not os.path.lexists(ruta_politica(base))
     if politica_creada:
         escribir_json_atomico(base, ARCHIVO_POLITICA, politica_por_defecto())
     git = comprobar_git(raiz, corregir=True)
-    return {
+    resultado: Dict[str, Any] = {
         "git": git,
         "enabled": True,
         "vault": str(raiz),
@@ -2041,12 +3053,43 @@ def activar(vault: "str | os.PathLike[str] | Path", *, ejecutar_automaticamente:
         "politica_creada": politica_creada,
         "politica_sha256": sha_politica(base),
         "ejecutar_automaticamente": bruto["ejecutar_automaticamente"],
+        "transcript_roots": list(bruto.get("transcript_roots", CONFIG_POR_DEFECTO["transcript_roots"])),
+        "raices_añadidas": añadidas,
+        "agente_comando": list((bruto.get("agente") or {}).get("comando", CONFIG_POR_DEFECTO["agente"]["comando"])),
         "env_requerido": {ENV_LLAVE: "1", ENV_VAULT: str(raiz)},
+        # Claude Code da 1,5 s en total a los hooks de SessionEnd y el timeout
+        # de un hook de plugin no amplía ese presupuesto.
+        "env_recomendado": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "10000"},
         "siguiente_paso": (
             "Añade CLAUDE_OBSIDIAN_AUTOINGESTA=1 y CLAUDE_OBSIDIAN_VAULT a la sección env de "
-            "~/.claude/settings.json (con copia de seguridad) y abre una sesión nueva de Claude Code."
+            "~/.claude/settings.json (con copia de seguridad), y también "
+            "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000 para que el guardado al cerrar una "
+            "conversación tenga tiempo; después abre una sesión nueva de Claude Code."
         ),
     }
+    if en_wsl:
+        resultado["wsl"] = True
+    if windows:
+        resultado["windows"] = True
+        if vault_windows is not None:
+            # Claude Code para Windows lee su settings.json de Windows: la
+            # bóveda va en forma de Windows y el intermediario la traduce.
+            resultado["env_requerido"] = {ENV_LLAVE: "1", ENV_VAULT: vault_windows}
+            perfil_w = ruta_a_windows(perfil, montaje=montaje) if perfil is not None else None
+            ajustes = (perfil_w + "\\.claude\\settings.json") if perfil_w else "%USERPROFILE%\\.claude\\settings.json"
+            resultado["settings_windows"] = ajustes
+            resultado["siguiente_paso"] = (
+                f"Para Claude Code para Windows (pestaña Code de la app o claude.exe): añade "
+                f"CLAUDE_OBSIDIAN_AUTOINGESTA=1, CLAUDE_OBSIDIAN_VAULT={vault_windows} y "
+                f"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000 (imprescindible en Windows) a la sección env de "
+                f"{ajustes} (con copia de seguridad), con el intermediario python3 actualizado, y abre una "
+                "sesión nueva."
+            )
+        if agente_windows is not None:
+            resultado["agente_windows"] = agente_windows
+    if mensajes:
+        resultado["mensajes"] = mensajes
+    return resultado
 
 
 def desactivar(vault: "str | os.PathLike[str] | Path") -> Dict[str, Any]:
@@ -2093,6 +3136,7 @@ def estado(vault: "str | os.PathLike[str] | Path") -> Dict[str, Any]:
         "recapturas_pendientes": hay_recapturas(base),
         "git": comprobar_git(raiz),
     }
+    resultado.update(leer_sesion_agente(base))
     try:
         resultado["politica_sha256"] = sha_politica(base)
     except AutoingestaError as exc:
@@ -2111,12 +3155,14 @@ def resumen_doctor(vault: "str | os.PathLike[str] | Path") -> Optional[Dict[str,
         enabled = bool(config and config["enabled"] is True)
     except AutoingestaError:
         enabled = False
-    return {
+    resumen: Dict[str, Any] = {
         "enabled": enabled,
         "pendientes": len(listar_elementos(base, PENDIENTE)),
         "fallidos": len(listar_elementos(base, FALLIDO)),
         "revision": len(listar_elementos(base, REVISION)),
     }
+    resumen.update(leer_sesion_agente(base))
+    return resumen
 
 
 def reintentar(vault: "str | os.PathLike[str] | Path", identificador: Optional[str] = None) -> Dict[str, Any]:

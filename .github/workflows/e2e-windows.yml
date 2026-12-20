@@ -1,0 +1,140 @@
+name: E2E de la autoingesta en Windows
+
+# Recorre la autoingesta con Claude Code para Windows (rama 2B de
+# docs/instalacion-con-ia.md) en una máquina Windows con WSL, con los scripts
+# de la propia guía: hook SessionEnd por el intermediario python3, ejecutor
+# desacoplado, envoltorio de PowerShell, claude.exe y workflow inspect/apply.
+# El agente es un claude.exe falso (tests/e2e_windows/claude_falso.cs); el
+# escenario "real" usa el Claude Code real sin sesión iniciada. No usa secretos.
+
+on:
+  pull_request:
+    paths:
+      - 'claude_obsidian/**'
+      - 'scripts/**'
+      - 'hooks/**'
+      - 'docs/instalacion-con-ia.md'
+      - 'tests/e2e_windows/**'
+      - '.github/workflows/e2e-windows.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'claude_obsidian/**'
+      - 'scripts/**'
+      - 'hooks/**'
+      - 'docs/instalacion-con-ia.md'
+      - 'tests/e2e_windows/**'
+      - '.github/workflows/e2e-windows.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  e2e:
+    name: autoingesta (WSL ${{ matrix.wsl }})
+    runs-on: windows-2025
+    # WSL 2 puede congelarse en las máquinas de GitHub; el límite corta la espera.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        wsl: ['2', '1']
+    env:
+      E2E_DISTRO: Ubuntu-24.04
+      E2E_WSL: ${{ matrix.wsl }}
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Desactivar la conversión de finales de línea
+        # La imagen trae autocrlf=true; los hashes y el frontmatter necesitan LF.
+        shell: bash
+        run: git config --global core.autocrlf false
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compilar el claude.exe falso
+        timeout-minutes: 5
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario compilar
+
+      - name: Instalar Ubuntu en WSL ${{ matrix.wsl }}
+        uses: Vampire/setup-wsl@4c48163d9f981914dd8caa0fc335fe19cca5bff4 # v7.2.0
+        with:
+          distribution: Ubuntu-24.04
+          wsl-version: ${{ matrix.wsl }}
+
+      - name: Usuario de Ubuntu y wsl.conf (paso 2B)
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario ubuntu
+
+      - name: Intermediario python3 (anexo F)
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario puente
+
+      - name: Plugin en la caché de Claude Code
+        timeout-minutes: 5
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario plugin
+
+      - name: Comprobar la preparación
+        id: preparar
+        timeout-minutes: 5
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario preparar
+
+      - name: 'Escenario: la conversación se guarda'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario ok
+
+      - name: 'Escenario: claude.exe sin sesión'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario sin_sesion
+
+      - name: 'Escenario: tiempo agotado'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario tiempo
+
+      - name: 'Escenario: rutas con tildes y espacios'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario unicode
+
+      - name: 'Escenario: protecciones del hook'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 10
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario guardas
+
+      - name: Instalar Claude Code real
+        id: claude
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 15
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario claude
+
+      - name: 'Escenario: Claude Code real sin sesión'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' && steps.claude.outcome == 'success' }}
+        timeout-minutes: 12
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario real
+
+      - name: Procesos huérfanos y registros
+        if: ${{ always() }}
+        timeout-minutes: 5
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario final
+
+      - name: Subir los registros
+        if: ${{ always() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-windows-wsl${{ matrix.wsl }}
+          path: ${{ runner.temp }}/e2e-logs
+          retention-days: 14
+          if-no-files-found: warn

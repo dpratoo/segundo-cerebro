@@ -399,10 +399,52 @@ def leer_anteriores(vault: Path | str, frozen_bundle: Mapping[str, Any]) -> Dict
     return resultado
 
 
+def comprobar_origenes(vault: Path | str, bundle: Mapping[str, Any], directorio: Path | str) -> None:
+    """Limita de dónde lee ``content_file`` un paquete aprobado por la política de autoingesta.
+
+    La CLI lee ``content_file`` con sus propios permisos, no con los del agente:
+    sin este límite, un paquete podría copiar en la bóveda cualquier archivo
+    legible (por ejemplo, la transcripción de otra sesión) aunque las reglas
+    ``Read`` del agente lo prohíban. Solo se admite, ya resuelto (sin ``..``
+    ni enlaces), un archivo dentro del directorio del paquete (el directorio de
+    trabajo del agente) o dentro de ``procesando/`` de la autoingesta (la
+    conversación normalizada). Las rutas de Windows se traducen antes (WSL).
+    """
+    from .autoingesta import PROCESANDO, directorio_autoingesta
+    from .paths import canonical, is_relative_to
+    from .rutas_windows import ruta_desde_windows
+
+    raiz_paquete = Path(os.path.realpath(directorio))
+    permitidos = [raiz_paquete]
+    try:
+        base = directorio_autoingesta(canonical(vault), crear=False)
+    except Exception:
+        base = None
+    if base is not None:
+        permitidos.append(Path(os.path.realpath(base / PROCESANDO)))
+    writes = bundle.get('writes')
+    for indice, write in enumerate(writes if isinstance(writes, list) else []):
+        if not isinstance(write, dict) or 'content_file' not in write:
+            continue
+        valor = write['content_file']
+        if not isinstance(valor, str) or not valor or '\x00' in valor:
+            continue  # la validación del motor lo rechaza con su propio código
+        origen = Path(ruta_desde_windows(valor))
+        if not origen.is_absolute():
+            origen = raiz_paquete / origen
+        real = Path(os.path.realpath(origen))
+        if not any(real == permitido or is_relative_to(real, permitido) for permitido in permitidos):
+            raise TransactionValidationError(
+                'CONTENT_FILE_NOT_ALLOWED',
+                f'write {indice}: content_file must be inside the bundle directory or the autoingest spool: {valor}',
+            )
+
+
 def _politica_de_la_boveda(vault: Path | str, policy_path: Path | str) -> Path:
     """Exige que la política sea ``<vault>/.vault-meta/autoingesta/politica.json`` y que la autoingesta esté habilitada."""
     from .autoingesta import ARCHIVO_POLITICA, AutoingestaError, cargar_config, directorio_autoingesta
     from .paths import canonical
+    from .rutas_windows import ruta_desde_windows
 
     try:
         base = directorio_autoingesta(vault, crear=False)
@@ -412,7 +454,8 @@ def _politica_de_la_boveda(vault: Path | str, policy_path: Path | str) -> Path:
     if base is None or config is None or config.get('enabled') is not True:
         raise TransactionValidationError('AUTOINGESTA_DISABLED', 'la autoingesta no está habilitada en esta bóveda')
     esperada = base / ARCHIVO_POLITICA
-    candidata = Path(policy_path)
+    # En WSL, una ruta de Windows (C:/Users/...) se compara por su forma de Linux.
+    candidata = Path(ruta_desde_windows(str(policy_path)))
     if canonical(candidata.parent) / candidata.name != esperada:
         raise TransactionValidationError(
             'POLICY_PATH_NOT_ALLOWED',

@@ -14,7 +14,7 @@ para la configuración en Windows nativo.
 | Evento | Matcher | Comportamiento |
 |---|---|---|
 | `SessionStart` | `startup|resume|clear|compact|fork` | Silencioso por defecto. Con `CLAUDE_OBSIDIAN_SESSION_CONTEXT=1`, resuelve una bóveda real del usuario y emite un bloque de datos acotado y saneado de `wiki/hot.md`. Una bóveda configurada en el espacio de trabajo y ubicada fuera de ese proyecto también requiere una ruta exacta en `CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT`. |
-| `Stop` | no admitido / omitido | Emite un `systemMessage` JSON agregado y acotado cuando hace falta recuperación. Omite los identificadores de operación, las rutas y el contenido de las notas; en cualquier otro caso es silencioso. |
+| `Stop` | no admitido / omitido | Emite un `systemMessage` JSON agregado y acotado cuando hace falta recuperación o cuando la autoingesta activada quedó detenida porque el `claude` de la terminal no tiene sesión (solo cuenta los elementos en espera). Omite los identificadores de operación, las rutas y el contenido de las notas; en cualquier otro caso es silencioso. |
 | `SessionEnd` | sin matcher (todos los motivos de cierre) | Autoingesta (`hook capture-session`). Silencioso y sin efecto salvo con doble consentimiento: `CLAUDE_OBSIDIAN_AUTOINGESTA=1` en el entorno y `.vault-meta/autoingesta/config.json` con `"enabled": true`. Con ambos, normaliza y redacta la parte nueva de la transcripción, la deja en `.vault-meta/autoingesta/pendiente/` y lanza el ejecutor desacoplado. Tiempo máximo: 30 s. |
 | `PreCompact` | sin matcher (`manual` y `auto`) | Igual que `SessionEnd`, pero solo captura la parte nueva antes de compactar; no lanza el ejecutor. |
 

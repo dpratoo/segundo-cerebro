@@ -255,7 +255,10 @@ def command_workflow_inspect(args: argparse.Namespace) -> int:
         _emit(report)
         return 0 if report['workflow_complete'] else 1
     # Ensayo sin escritura: la misma decisión que tomaría `workflow apply --policy`.
-    from .autoingesta_politica import decision_politica
+    from .autoingesta_politica import comprobar_origenes, decision_politica
+    from .transaction import _load_bundle
+    bundle, directory = _load_bundle(args.bundle)
+    comprobar_origenes(root, bundle, directory)
     frozen = freeze_bundle(args.bundle)
     report = inspect_workflow(root, frozen)
     report['policy_decision'] = decision_politica(root, args.policy, frozen, report)
@@ -358,7 +361,14 @@ def command_autoingesta_activar(args: argparse.Namespace) -> int:
 
     _require_write_platform()
     root = _selection(args).root
-    _emit(activar(root, ejecutar_automaticamente=False if args.no_ejecutar else None))
+    _emit(
+        activar(
+            root,
+            ejecutar_automaticamente=False if args.no_ejecutar else None,
+            raices_transcripciones=args.raiz_transcripciones,
+            windows=args.windows,
+        )
+    )
     return 0
 
 
@@ -1216,6 +1226,14 @@ def build_parser() -> argparse.ArgumentParser:
     auto_activar.add_argument(
         "--no-ejecutar", action="store_true",
         help="Solo captura: no lanza el ejecutor al terminar cada sesión",
+    )
+    auto_activar.add_argument(
+        "--raiz-transcripciones", action="append", default=[], metavar="RUTA",
+        help="Añade una raíz de transcripciones a transcript_roots (repetible; acepta rutas de Windows en WSL)",
+    )
+    auto_activar.add_argument(
+        "--windows", action="store_true",
+        help="Dentro de WSL: prepara la bóveda para Claude Code para Windows (pestaña Code de la app o claude.exe)",
     )
     auto_activar.set_defaults(handler=_autoingesta_errores(command_autoingesta_activar))
     auto_desactivar = autoingesta_commands.add_parser("desactivar", help="Pone enabled en false")

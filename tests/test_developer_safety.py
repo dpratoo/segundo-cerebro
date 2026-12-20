@@ -194,5 +194,74 @@ apply_bundle(Path(sys.argv[1]), json.loads(sys.argv[2]), approved_plan_sha256=sy
                 self.assertEqual(f"old {leaf}\n", (vault / f"wiki/{leaf}.md").read_text())
 
 
+# Autoingesta installs these globally (``~/.claude/settings.json``). Because
+# CLAUDE_OBSIDIAN_VAULT takes precedence over the current directory, a test
+# that inherited it would write to the user's real vault instead of its own
+# temporary one.
+USER_VAULT_VARIABLES = (
+    "CLAUDE_OBSIDIAN_VAULT",
+    "CLAUDE_OBSIDIAN_AUTOINGESTA",
+    "CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR",
+    "CLAUDE_OBSIDIAN_AUTOINGESTA_AGENTE_PRUEBA",
+    "CLAUDE_OBSIDIAN_SESSION_CONTEXT",
+    "CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT",
+    "WIKI_LOCK_VAULT",
+)
+
+
+@unittest.skipUnless(shutil.which("make"), "make is required")
+class HermeticTestTargetTests(unittest.TestCase):
+    def user_environment(self, vault: Path) -> dict[str, str]:
+        environment = dict(os.environ)
+        environment.update({name: str(vault) for name in USER_VAULT_VARIABLES})
+        environment["CLAUDE_OBSIDIAN_AUTOINGESTA"] = "1"
+        return environment
+
+    def test_test_file_never_inherits_the_real_vault(self):
+        with tempfile.TemporaryDirectory() as name:
+            real_vault = make_vault(Path(name) / "real-vault")
+            probe = Path(name) / "probe.py"
+            probe.write_text(
+                "import json, os\n"
+                f"names = {list(USER_VAULT_VARIABLES)!r}\n"
+                "print(json.dumps({n: os.environ.get(n) for n in names}))\n",
+                encoding="utf-8",
+            )
+            result = subprocess.run(
+                ["make", "-s", "--no-print-directory", "-C", str(ROOT), "test-file", f"TEST={probe}", f"PYTHON={sys.executable}"],
+                env=self.user_environment(real_vault),
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(0, result.returncode, result.stderr)
+            self.assertEqual(
+                {name: None for name in USER_VAULT_VARIABLES},
+                json.loads(result.stdout),
+            )
+
+    def test_every_test_target_runs_with_the_hermetic_environment(self):
+        with tempfile.TemporaryDirectory() as name:
+            environment = self.user_environment(Path(name))
+            for target in ("test-python", "test-shell", "test-contracts", "test-package"):
+                with self.subTest(target=target):
+                    dry_run = subprocess.run(
+                        ["make", "-n", "--no-print-directory", "-C", str(ROOT), target],
+                        env=environment,
+                        capture_output=True,
+                        text=True,
+                        timeout=30,
+                    )
+                    self.assertEqual(0, dry_run.returncode, dry_run.stderr)
+                    commands = [
+                        line for line in dry_run.stdout.splitlines()
+                        if "python" in line.lower() or "bash" in line
+                    ]
+                    self.assertTrue(commands, dry_run.stdout)
+                    for line in commands:
+                        for variable in USER_VAULT_VARIABLES:
+                            self.assertIn(f"-u {variable}", line)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -427,28 +427,44 @@ def excluido_por_archivo(cwd: "str | os.PathLike[str] | Path | None", home: "str
 
 
 def excluido_por_proyecto(
-    cwd: "str | os.PathLike[str] | Path | None", excluidos: Sequence[str], home: "str | None" = None
+    cwd: "str | os.PathLike[str] | Path | None",
+    excluidos: Sequence[str],
+    home: "str | None" = None,
+    *,
+    sin_mayusculas: bool = False,
 ) -> bool:
+    """True si ``cwd`` coincide con un patrón de ``proyectos_excluidos``.
+
+    ``sin_mayusculas`` compara sin distinguir mayúsculas (rutas de Windows) y
+    acepta ``\\`` como separador en los patrones (``~\\clientes\\x``).
+    """
+
     import fnmatch
 
     if not cwd or not excluidos:
         return False
     ruta = canonical(cwd)
-    nombre = ruta.name
+
+    def plegar(texto: str) -> str:
+        return texto.casefold() if sin_mayusculas else texto
+
+    nombre = plegar(ruta.name)
     for patron in excluidos:
         if not patron:
             continue
+        if sin_mayusculas:
+            patron = patron.replace("\\", "/")
         if patron.startswith("~") and home:
             patron_ruta = home.rstrip("/\\") + patron[1:]
         else:
             patron_ruta = os.path.expanduser(patron)
-        if nombre == patron or fnmatch.fnmatchcase(nombre, patron):
+        if nombre == plegar(patron) or fnmatch.fnmatchcase(nombre, plegar(patron)):
             return True
         if os.sep in patron_ruta or "/" in patron_ruta:
             objetivo = canonical(patron_ruta) if not any(c in patron_ruta for c in "*?[") else None
-            if objetivo is not None and ruta == objetivo:
+            if objetivo is not None and plegar(str(ruta)) == plegar(str(objetivo)):
                 return True
-            if fnmatch.fnmatchcase(str(ruta), patron_ruta):
+            if fnmatch.fnmatchcase(plegar(str(ruta)), plegar(patron_ruta)):
                 return True
     return False
 

@@ -99,7 +99,12 @@ evidencia, citas textuales, números de página ni niveles de confianza.
 
 Ejecuta `make test` después de los cambios de comportamiento. Este comando
 ejecuta cada conjunto de pruebas de Python y de shell, además de los contratos
-de producto, capacidades, paquete, hooks y manifiestos. Los artefactos públicos
+de producto, capacidades, paquete, hooks y manifiestos. Para un solo archivo,
+usa `make test-file TEST=tests/test_x.py`. Ambos quitan del entorno
+`CLAUDE_OBSIDIAN_VAULT`, las variables de la autoingesta y las del contexto de
+sesión. No ejecutes un archivo de prueba directamente en una máquina con la
+autoingesta activa: `CLAUDE_OBSIDIAN_VAULT` tiene prioridad sobre la carpeta
+actual, y la prueba escribiría en la bóveda real del usuario. Los artefactos públicos
 se construyen en local con `release build` y se auditan sin publicar. Ningún
 agente puede hacer push, crear etiquetas, abrir o modificar issues, ni publicar
 una versión sin la aprobación explícita del propietario.

@@ -25,6 +25,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Iterable, Mapping, Sequence
 
 from .json_utils import parse_finite_json_float
+from .rutas_windows import ruta_desde_windows
 from .limits import (
     CANONICAL_LEDGER_PATHS,
     MAX_CANONICAL_LEDGER_BYTES,
@@ -2766,7 +2767,9 @@ def _raw_write_bytes(raw: Mapping[str, Any], bundle_dir: Path) -> bytes:
         raise TransactionValidationError(
             "INVALID_WRITE_CONTENT", "content_file must be a non-empty path string"
         )
-    source = Path(supplied)
+    # En WSL, el agente de Windows escribe content_file con la ruta de Windows
+    # que ve (C:/Users/...); aquí se lee con la ruta de Linux equivalente.
+    source = Path(ruta_desde_windows(supplied))
     if not source.is_absolute():
         source = bundle_dir / source
     try:
