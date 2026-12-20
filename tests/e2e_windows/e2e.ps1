@@ -124,9 +124,23 @@ function Write-Utf8([string]$Ruta, [string]$Texto) {
     [System.IO.File]::WriteAllText($Ruta, $Texto, $UTF8)
 }
 
+# Lee un archivo entero sin impedir que otro proceso lo tenga abierto para
+# escribir. Con WSL 2, el servidor 9P de Windows conserva un identificador de
+# escritura de los archivos que escribió Linux, y File.ReadAllText, que solo
+# comparte lectura, falla con "being used by another process".
+function Read-Texto([string]$Ruta) {
+    $flujo = [System.IO.FileStream]::new($Ruta, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
+        [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
+    try {
+        return [System.IO.StreamReader]::new($flujo, $UTF8).ReadToEnd()
+    } finally {
+        $flujo.Dispose()
+    }
+}
+
 function Read-Json([string]$Ruta) {
     if (-not (Test-Path -LiteralPath $Ruta)) { throw "no existe $Ruta" }
-    return ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($Ruta, $UTF8))
+    return ConvertFrom-Json -InputObject (Read-Texto $Ruta)
 }
 
 # Falla con el código, stderr y stdout del proceso si no terminó como se esperaba.
@@ -154,13 +168,7 @@ function ConvertFrom-JsonSalida($Resultado, [string]$Que) {
 function Get-Lineas([string]$Ruta) {
     if (-not (Test-Path -LiteralPath $Ruta)) { return }
     try {
-        $flujo = [System.IO.FileStream]::new($Ruta, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read,
-            [System.IO.FileShare]::ReadWrite -bor [System.IO.FileShare]::Delete)
-        try {
-            $texto = [System.IO.StreamReader]::new($flujo, $UTF8).ReadToEnd()
-        } finally {
-            $flujo.Dispose()
-        }
+        $texto = Read-Texto $Ruta
     } catch {
         return
     }
@@ -688,8 +696,8 @@ function Test-BovedaIngerida($Esc, [string]$Id, [string]$Op) {
     } else {
         Comprobar $false "la transacción crea una sola fuente en .raw/conversaciones/claude-code/ ($($cruda -join ', '))"
     }
-    $indice = [System.IO.File]::ReadAllText((Join-Path $Esc.Boveda 'wiki\index.md'), $UTF8)
-    $bitacora = [System.IO.File]::ReadAllText((Join-Path $Esc.Boveda 'wiki\log.md'), $UTF8)
+    $indice = Read-Texto (Join-Path $Esc.Boveda 'wiki\index.md')
+    $bitacora = Read-Texto (Join-Path $Esc.Boveda 'wiki\log.md')
     Comprobar ($indice.Contains("[[wiki/sources/conversacion-e2e-$corto|") -and $indice.Contains("[[wiki/concepts/decision-e2e-$corto|")) `
         'el índice enlaza la fuente y la nota'
     Comprobar ($bitacora.Contains("] ingest | $Op")) 'la bitácora registra la ingesta'
@@ -1063,7 +1071,7 @@ function Invoke-InstalarClaude {
     $settings = Join-Path $env:USERPROFILE '.claude\settings.json'
     $datos = [ordered]@{}
     if (Test-Path -LiteralPath $settings) {
-        $datos = ConvertFrom-Json -InputObject ([System.IO.File]::ReadAllText($settings, $UTF8)) -AsHashtable
+        $datos = ConvertFrom-Json -InputObject (Read-Texto $settings) -AsHashtable
     }
     if (-not $datos.Contains('env')) { $datos['env'] = [ordered]@{} }
     # Sin actualizaciones ni tráfico opcional en la máquina de pruebas.
@@ -1127,9 +1135,22 @@ function Invoke-Final {
         Write-Host "  resto: $($proceso.Name) (pid $($proceso.ProcessId)): $(Recortar $proceso.CommandLine 400)"
     }
     Comprobar ($restos.Count -eq 0) "no quedan procesos de la autoingesta ($($restos.Count))"
+    # Con WSL 2 los procesos de Linux corren en la VM y no aparecen en Win32_Process.
+    $r = Invoke-Wsl -Argumentos @('-d', $DISTRO, '-u', 'root', '--exec', '/bin/ps', '-eo', 'pid=,etimes=,args=')
+    $linux = @("$($r.Salida)" -split "`n" | Where-Object { $_ -match 'claude-obsidian\.py|autoingesta|claude\.exe' })
+    foreach ($linea in $linux) { Write-Host "  resto en Linux: $(Recortar $linea.Trim() 400)" }
+    Comprobar ($r.Codigo -eq 0 -and $linux.Count -eq 0) "no quedan procesos de la autoingesta dentro de $DISTRO ($($linux.Count))"
     $registros = @(Get-ChildItem -LiteralPath $RAIZ -Recurse -File -Filter 'ejecutor.log' -ErrorAction SilentlyContinue)
-    $clixml = @($registros | Where-Object { [System.IO.File]::ReadAllText($_.FullName, $UTF8).Contains('CLIXML') })
-    Comprobar ($clixml.Count -eq 0) "ningún ejecutor.log tiene salida CLIXML de PowerShell ($(@($clixml | ForEach-Object FullName) -join ', '))"
+    $clixml = [System.Collections.Generic.List[string]]::new()
+    foreach ($registro in $registros) {
+        try {
+            if ((Read-Texto $registro.FullName).Contains('CLIXML')) { $clixml.Add($registro.FullName) }
+        } catch {
+            Comprobar $false "se puede leer $($registro.FullName): $($_.Exception.Message)"
+        }
+    }
+    Comprobar ($registros.Count -gt 0 -and $clixml.Count -eq 0) `
+        "ningún ejecutor.log tiene salida CLIXML de PowerShell ($($registros.Count) registros; $($clixml -join ', '))"
     $trabajos = @(Get-Trabajos $TEMP_WIN)
     Comprobar ($trabajos.Count -eq 0) "no quedan directorios de trabajo en la carpeta temporal ($($trabajos -join ', '))"
     foreach ($origen in @($INST, (Join-Path $env:USERPROFILE '.claude\projects'), (Join-Path $env:USERPROFILE '.claude\settings.json'))) {
