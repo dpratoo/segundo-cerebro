@@ -14,6 +14,7 @@ on:
       - 'scripts/**'
       - 'hooks/**'
       - 'docs/instalacion-con-ia.md'
+      - 'templates/**'
       - 'tests/e2e_windows/**'
       - '.github/workflows/e2e-windows.yml'
   push:
@@ -23,6 +24,7 @@ on:
       - 'scripts/**'
       - 'hooks/**'
       - 'docs/instalacion-con-ia.md'
+      - 'templates/**'
       - 'tests/e2e_windows/**'
       - '.github/workflows/e2e-windows.yml'
   workflow_dispatch:
@@ -136,5 +138,7 @@ jobs:
         with:
           name: e2e-windows-wsl${{ matrix.wsl }}
           path: ${{ runner.temp }}/e2e-logs
+          # .vault-meta (spool, ejecutor.log, recibos) y .raw empiezan por punto.
+          include-hidden-files: true
           retention-days: 14
           if-no-files-found: warn

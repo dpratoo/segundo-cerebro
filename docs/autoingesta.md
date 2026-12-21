@@ -85,8 +85,9 @@ Claude Code da a los hooks de `SessionEnd` solo 1,5 segundos en total, y el
 `timeout` de un hook de plugin no amplía ese presupuesto. Si el hook no
 termina a tiempo, la última parte de la conversación no se captura. La
 instalación guiada añade también `"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS":
-"10000"` a la sección `env`; en Windows nativo, con el intermediario hacia WSL,
-es imprescindible.
+"20000"` a la sección `env`. En Windows nativo, con el intermediario hacia WSL,
+es imprescindible: si WSL 2 está apagado, el primer hook tarda unos 7 segundos
+en arrancarlo.
 
 Para desactivar en una bóveda, sin tocar lo ya capturado:
 
@@ -111,13 +112,20 @@ Para desactivarla en todas, quita `CLAUDE_OBSIDIAN_AUTOINGESTA` de
 - **Por configuración:** añade a `proyectos_excluidos` de
   `.vault-meta/autoingesta/config.json` el nombre de la carpeta del proyecto,
   un patrón (`cliente-*`) o una ruta (`~/trabajo/confidencial`).
-  Con Claude Code para Windows, `~` es tu perfil de Windows
-  (`C:\Users\<usuario>`), las rutas pueden escribirse en forma de Windows
-  (`C:\Users\<usuario>\trabajo\confidencial`) y no se distinguen
-  mayúsculas; el archivo `.segundo-cerebro-ignorar` se busca hasta tu perfil
-  de Windows.
+  Con Claude Code para Windows, las rutas pueden escribirse en forma de
+  Windows (`C:\Users\<usuario>\trabajo\confidencial` o
+  `D:\clientes\confidencial`) y no se distinguen mayúsculas, también en
+  proyectos fuera de tu perfil y en la captura manual. `~` es tu perfil de
+  Windows (`C:\Users\<usuario>`) para los proyectos que están dentro de él, y
+  ahí el archivo `.segundo-cerebro-ignorar` se busca hasta tu perfil; para un
+  proyecto abierto dentro de Ubuntu (`\\wsl.localhost\Ubuntu\home\...`), `~`
+  es tu carpeta personal de Ubuntu.
 
-Las sesiones abiertas dentro de la propia bóveda sí se capturan.
+Las sesiones abiertas dentro de la propia bóveda sí se capturan. Con Claude
+Code para Windows, una sesión abierta en una carpeta que Ubuntu no ve (una
+carpeta de red `\\servidor\...`, otra distribución de WSL o una unidad sin
+montar) no se captura, porque no se puede comprobar `.segundo-cerebro-ignorar`;
+`ejecutor.log` lo anota.
 
 ## Privacidad
 
@@ -146,9 +154,14 @@ Las sesiones abiertas dentro de la propia bóveda sí se capturan.
 - **Agente acotado:** el `claude -p` del ejecutor trabaja en un directorio
   temporal fuera de la bóveda, con un entorno mínimo, sin herramientas de red y
   sin poder escribir en la bóveda ni leer las transcripciones originales; Bash
-  solo admite `workflow inspect` y `workflow apply` de la CLI. `agente.comando`
-  debe ejecutar `claude` y la configuración no acepta opciones que cambien sus
-  permisos. Si el agente modifica `config.json` o `politica.json`, el ejecutor
+  solo admite `workflow inspect` y `workflow apply` de la CLI. Con la marca
+  `CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR=1`, que el ejecutor pone en el entorno
+  del agente, la CLI exige `--policy` en esos dos comandos, rechaza
+  `--approved-plan-sha256` en cualquiera (`AUTOINGESTA_POLICY_REQUIRED`) y
+  solo acepta la bóveda de `CLAUDE_OBSIDIAN_VAULT`
+  (`AUTOINGESTA_VAULT_MISMATCH`): el agente no puede aprobar su propio plan
+  sin la política. `agente.comando` debe ejecutar `claude` y la configuración
+  no acepta opciones que cambien sus permisos. Si el agente modifica `config.json` o `politica.json`, el ejecutor
   los restaura y deja el elemento en `revision/`.
 - **Origen de los archivos del paquete:** con `--policy`, `workflow inspect` y
   `workflow apply` solo aceptan un `content_file` que, ya resuelto, esté en el
@@ -192,6 +205,27 @@ inválidos va a `fallido/` sin detener la cola. Cada reintento tras un rollback
 usa un `operation_id` nuevo (`autoingesta-<id>-r<n>`). `doctor` añade un resumen
 `autoingesta` cuando la carpeta existe. El registro del ejecutor está en
 `.vault-meta/autoingesta/ejecutor.log` (se rota a 1 MiB).
+
+Si el agente no puede lanzarse por un problema de configuración
+(`AGENT_COMMAND_NOT_ALLOWED`, `AGENT_WINDOWS_UNAVAILABLE` o
+`AGENT_PATH_NOT_SUPPORTED`), el elemento vuelve a `pendiente/` sin gastar un
+intento, con el código en `ultimo_error`, y el lote se detiene. La parada
+queda en `.vault-meta/autoingesta/parada.json`: `autoingesta estado` y el
+resumen de `doctor` la muestran en `parada` (con `parada_mensaje`), el hook
+`Stop` avisa en cada sesión y se borra sola en cuanto el agente vuelve a
+poder lanzarse.
+`AGENT_PATH_NOT_SUPPORTED` indica una ruta (la de la bóveda, la del plugin, la
+de una raíz de transcripciones o, en Windows, la del perfil) que no cabe en las
+reglas de permisos del agente: la CLI de Claude Code separa `--allowedTools` y
+`--disallowedTools` en las comas y los espacios fuera de paréntesis y da el
+paréntesis por cerrado en el primer `)`, así que un `)` de la ruta seguido,
+más adelante, de un espacio o de una coma parte la regla (en la regla de la
+CLI del plugin siempre lo hay: tras la ruta va ` workflow ...`); en las reglas
+de archivos, `[ ] * ?` son comodines, `\` se lee como `/` y un espacio al
+final de la ruta se descarta. `autoingesta activar` lo comprueba antes de
+escribir nada. Una instalación de macOS o Linux que ya estaba activada con
+una de esas rutas se detiene con este error hasta que mueves la bóveda (o la
+carpeta afectada) a una ruta sin esos caracteres.
 
 ### Sesión del `claude` de la terminal
 
@@ -281,8 +315,13 @@ que es el intermediario del anexo F: reenvía cada llamada al Python de Ubuntu
   la entrada estándar con rutas de Windows
   (`C:\Users\<usuario>\.claude\projects\...`); el núcleo las traduce a
   `/mnt/c/Users/<usuario>/...`. El intermediario no toca la entrada estándar.
-  `transcript_roots` y `CLAUDE_CONFIG_DIR` también se aceptan en forma de
-  Windows.
+  `transcript_roots` también se acepta en forma de Windows (ahí `~` es el HOME
+  de Ubuntu). El intermediario no reenvía `CLAUDE_CONFIG_DIR`: si existe en
+  Windows, `activar --windows` lo pregunta a Windows, añade
+  `<CLAUDE_CONFIG_DIR>\projects` a `transcript_roots` y devuelve en
+  `settings_windows` el archivo donde van las variables del punto 4,
+  `<CLAUDE_CONFIG_DIR>\settings.json` (no `%USERPROFILE%\.claude\settings.json`).
+  Si cambias esa variable después, repite `activar --windows`.
 - **Ejecutor.** Un proceso en segundo plano lanzado dentro de WSL puede morir
   cuando termina el `wsl.exe` del hook. Por eso, en modo Windows, el hook lo
   lanza desde Windows: `powershell.exe` (oculto) arranca con `Start-Process`
@@ -345,6 +384,10 @@ Para activarla:
    & "$env:LOCALAPPDATA\Programs\segundo-cerebro-puente\python3.exe" -c "import os; print(os.environ.get('CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR'))"
    Remove-Item Env:CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR
    ```
+   Si tu distribución no se llama `Ubuntu` y acabas de instalar el
+   intermediario, añade antes `$env:SEGUNDO_CEREBRO_WSL_DISTRO = '<distro>'`
+   en esa misma ventana: el instalador guarda la variable para los programas
+   que se abran después, no para los que ya estaban abiertos.
    Debe imprimir `1`. Si no, vuelve a crear `puente-python3.cs` desde el
    anexo F y repite `instalar-puente.ps1`, que lo recompila con el `csc.exe`
    de Windows.
@@ -358,20 +401,27 @@ Para activarla:
    `--windows` es necesario porque dentro de WSL también puede correr Claude
    Code de Linux (rama 2C), que necesita la configuración de Linux. Con
    `--windows`, `activar` obtiene el perfil de Windows con
-   `cmd.exe /c echo %USERPROFILE%`, añade
-   `/mnt/c/Users/<usuario>/.claude/projects` a `transcript_roots` (sin cambiar
-   las demás claves si `config.json` ya existía) y, si `agente.comando` es el
-   de por defecto, pone `C:\Users\<usuario>\.local\bin\claude.exe`. Falla
-   sin escribir nada (`AGENT_WINDOWS_UNAVAILABLE`) si no está dentro de WSL,
-   si la bóveda no está en un disco de Windows, si no puede obtener el perfil
-   o si no existe `claude.exe`. `--raiz-transcripciones` (repetible) añade
-   otras raíces.
-4. **Variables en `C:\Users\<usuario>\.claude\settings.json`** (con copia de
-   seguridad), en la sección `env`:
+   `cmd.exe /u /c echo %USERPROFILE%`, añade
+   `/mnt/c/Users/<usuario>/.claude/projects` a `transcript_roots` (y
+   `<CLAUDE_CONFIG_DIR>/projects` si esa variable existe en Windows; sin
+   cambiar las demás claves si `config.json` ya existía) y, si `agente.comando` es el
+   de por defecto, pone `/mnt/c/Users/<usuario>/.local/bin/claude.exe` (la
+   forma de WSL, la única que acepta el ejecutor). Falla sin escribir nada
+   con `AGENT_WINDOWS_UNAVAILABLE` si no está dentro de WSL, si la bóveda no
+   está en un disco de Windows, si no puede obtener el perfil, si
+   `CLAUDE_CONFIG_DIR` de Windows apunta a una carpeta que Ubuntu no ve o si
+   no existe `claude.exe`, y con `AGENT_PATH_NOT_SUPPORTED` si la ruta de la bóveda, del
+   plugin o del perfil no cabe en las reglas de permisos del agente (ver
+   Estados y diagnóstico). `--raiz-transcripciones` (repetible) añade otras
+   raíces.
+4. **Variables en `C:\Users\<usuario>\.claude\settings.json`** (o en
+   `<CLAUDE_CONFIG_DIR>\settings.json` si esa variable existe en Windows: la
+   ruta exacta está en `settings_windows`), con copia de seguridad, en la
+   sección `env`:
    ```json
    "CLAUDE_OBSIDIAN_AUTOINGESTA": "1",
    "CLAUDE_OBSIDIAN_VAULT": "C:\\Users\\<usuario>\\segundo-cerebro",
-   "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "10000"
+   "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "20000"
    ```
    La bóveda va en forma de Windows: el intermediario la traduce. La salida
    de `activar --windows` muestra los valores en `env_requerido` y

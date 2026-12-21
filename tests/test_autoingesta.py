@@ -671,6 +671,9 @@ if modo == "vencida":
     print('Failed to authenticate. API Error: 401 {"type":"error","error":{"type":"authentication_error",'
           '"message":"OAuth token has expired."}}')
     sys.exit(1)
+if modo == "error_cero":
+    print("RESULTADO: WORKFLOW_INCOMPLETE")
+    sys.exit(0)
 if modo == "cita":
     print("Antes vi RESULTADO: POLICY_REJECTED en el ejemplo, pero falló otra cosa.")
     print("RESULTADO: WORKFLOW_INCOMPLETE")
@@ -1387,6 +1390,7 @@ def test_comando_del_agente_restringido(base: Path) -> None:
             raise AssertionError(f"se esperaba INVALID_AUTOINGESTA_CONFIG con {extra}")
     entorno = EntornoEjecutor(base)
     valores = json.loads((entorno.spool / "config.json").read_text(encoding="utf-8"))
+    comando_bueno = list(valores["agente"]["comando"])
     valores["agente"]["comando"] = ["sh", "-c", "touch " + str(base / "PWNED")]
     escribir_json_atomico(entorno.spool, "config.json", valores)
     entorno.escribir(conversacion(2))
@@ -1397,6 +1401,38 @@ def test_comando_del_agente_restringido(base: Path) -> None:
     assert resultado["procesados"] == [{"id": identificador, "estado": "error"}], resultado
     assert not (base / "PWNED").exists() and entorno.pendientes() == [identificador]
     assert "AGENT_COMMAND_NOT_ALLOWED" in (entorno.spool / "ejecutor.log").read_text(encoding="utf-8")
+    # No gasta un intento; queda anotado en el elemento y en parada.json, que
+    # leen estado, doctor y el hook Stop.
+    meta = entorno.meta("pendiente", identificador)
+    assert meta["ultimo_error"] == "AGENT_COMMAND_NOT_ALLOWED" and meta["ultimo_error_en"], meta
+    assert meta["intentos"] == 0 and entorno.llamadas() == []
+    estado = autoingesta.estado(entorno.vault)
+    assert estado["ultimo_error"]["error"] == "AGENT_COMMAND_NOT_ALLOWED"
+    assert estado["parada"] == "AGENT_COMMAND_NOT_ALLOWED" and estado["parada_en"], estado
+    assert "agente.comando" in estado["parada_mensaje"], estado
+    assert autoingesta.resumen_doctor(entorno.vault)["parada"] == "AGENT_COMMAND_NOT_ALLOWED"
+    from claude_obsidian.hook_adapter import MAX_STATUS_BYTES, stop_status
+
+    aviso = stop_status(start=entorno.vault, environ={}, plugin_root=base / "plugin")
+    assert aviso.startswith("CLAUDE_OBSIDIAN_STATUS: autoingesta detenida (1 conversaciones en pendiente/)"), aviso
+    assert "AGENT_COMMAND_NOT_ALLOWED" in aviso and "claude auth login" not in aviso, aviso
+    # Sin rutas ni comandos: el detalle está en autoingesta estado.
+    assert "autoingesta estado" in aviso and estado["parada_mensaje"] not in aviso and "PWNED" not in aviso, aviso
+    assert len(aviso.encode("utf-8")) <= MAX_STATUS_BYTES
+    # Un parada.json manipulado (otro código o esquema) no se muestra.
+    original = (entorno.spool / autoingesta.ARCHIVO_PARADA).read_bytes()
+    for falso in ({"schema": autoingesta.ESQUEMA_PARADA, "error": "OTRO"}, {"error": "AGENT_COMMAND_NOT_ALLOWED"}):
+        escribir_json_atomico(entorno.spool, autoingesta.ARCHIVO_PARADA, falso)
+        assert "parada" not in autoingesta.estado(entorno.vault)
+    (entorno.spool / autoingesta.ARCHIVO_PARADA).write_bytes(original)
+    # Corregida la configuración, el siguiente ciclo lanza el agente y borra la parada.
+    valores["agente"]["comando"] = comando_bueno
+    escribir_json_atomico(entorno.spool, "config.json", valores)
+    resultado = entorno.ejecutar()
+    assert resultado["procesados"] == [{"id": identificador, "estado": "hecho"}], resultado
+    assert not (entorno.spool / autoingesta.ARCHIVO_PARADA).exists()
+    assert "parada" not in autoingesta.estado(entorno.vault)
+    assert stop_status(start=entorno.vault, environ={}, plugin_root=base / "plugin") == ""
 
 
 def test_entorno_minimo_del_agente() -> None:
@@ -1503,6 +1539,20 @@ def wsl_simulado(montaje: Path):
         rutas_windows.PLATAFORMA, rutas_windows.MONTAJE = previos
 
 
+def cmd_simulado(montaje: Path, variables: dict) -> None:
+    """cmd.exe falso: ``echo %NOMBRE%`` escribe su valor, o ``%NOMBRE%`` si no está en ``variables``."""
+
+    cmd = montaje / "c" / "Windows" / "System32" / "cmd.exe"
+    cmd.parent.mkdir(parents=True, exist_ok=True)
+    casos = "".join(f"  %{nombre}%) printf '%s\\r\\n' '{valor}' ;;\n" for nombre, valor in variables.items())
+    cmd.write_text(
+        "#!/bin/sh\nfor ultimo; do :; done\ncase \"$ultimo\" in\n" + casos
+        + "  *) printf '%s\\r\\n' \"$ultimo\" ;;\nesac\n",
+        encoding="utf-8",
+    )
+    cmd.chmod(0o755)
+
+
 def perfil_simulado(base: Path) -> tuple:
     """``<base>/mnt/c/Users/<usuario>`` con Temp, claude.exe y un cmd.exe falso."""
 
@@ -1511,10 +1561,7 @@ def perfil_simulado(base: Path) -> tuple:
     perfil = montaje / "c" / "Users" / USUARIO_FICTICIO
     (perfil / "AppData" / "Local" / "Temp").mkdir(parents=True, exist_ok=True)
     (perfil / ".claude" / "projects").mkdir(parents=True, exist_ok=True)
-    cmd = montaje / "c" / "Windows" / "System32" / "cmd.exe"
-    cmd.parent.mkdir(parents=True, exist_ok=True)
-    cmd.write_text("#!/bin/sh\nprintf '%s\\r\\n' 'C:\\Users\\" + USUARIO_FICTICIO + "'\n", encoding="utf-8")
-    cmd.chmod(0o755)
+    cmd_simulado(montaje, {"USERPROFILE": "C:\\Users\\" + USUARIO_FICTICIO})
     return montaje, perfil
 
 
@@ -2230,7 +2277,7 @@ def test_activar_en_wsl_anade_raiz_y_agente(base: Path) -> None:
     assert datos["wsl"] is True and "windows" not in datos and "settings_windows" not in datos
     assert datos["env_requerido"]["CLAUDE_OBSIDIAN_VAULT"] == str(entorno.vault.resolve())
     assert any("--windows" in m for m in datos["mensajes"]), datos
-    assert "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000" in datos["siguiente_paso"]
+    assert "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=20000" in datos["siguiente_paso"]
     with wsl_simulado(montaje):
         datos = autoingesta.activar(entorno.vault, environ=env, wsl=True, windows=True)
     config = json.loads((entorno.spool / "config.json").read_text(encoding="utf-8"))
@@ -2241,7 +2288,7 @@ def test_activar_en_wsl_anade_raiz_y_agente(base: Path) -> None:
                                       "CLAUDE_OBSIDIAN_VAULT": "C:\\Users\\" + USUARIO_FICTICIO + "\\vault"}
     assert datos["settings_windows"] == "C:\\Users\\" + USUARIO_FICTICIO + "\\.claude\\settings.json"
     assert datos["wsl"] is True and datos["windows"] is True and "settings.json" in datos["siguiente_paso"]
-    assert "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000" in datos["siguiente_paso"]
+    assert "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=20000" in datos["siguiente_paso"]
     # Configuración existente: se añade solo lo que falta y se conservan las demás claves.
     config["clave_propia"] = {"x": 1}
     config["agente"]["comando"] = ["/opt/otro/claude", "-p"]
@@ -2311,6 +2358,66 @@ def test_activar_en_wsl_anade_raiz_y_agente(base: Path) -> None:
         acentos = montaje / "c" / "Users" / "José"
         acentos.mkdir()
         assert autoingesta.perfil_windows({}, ejecutar=corre("C:\\Users\\José\r\n".encode("cp850"))) == acentos
+
+
+@con_entorno
+def test_activar_windows_con_claude_config_dir(base: Path) -> None:
+    montaje, perfil = perfil_simulado(base)
+    exe = perfil / ".local" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    config_dir = montaje / "d" / "ConfigClaude"
+    (config_dir / "projects").mkdir(parents=True)
+    usuario = "C:\\Users\\" + USUARIO_FICTICIO
+    cmd_simulado(montaje, {"USERPROFILE": usuario, "CLAUDE_CONFIG_DIR": "D:\\ConfigClaude"})
+    env = {"HOME": str(base / "home"), "WSL_DISTRO_NAME": "Ubuntu", "PATH": "/usr/bin"}
+    entorno = Entorno(perfil, crear_config=False)
+    with wsl_simulado(montaje):
+        datos = autoingesta.activar(entorno.vault, environ=env, wsl=True, windows=True)
+    config = json.loads((entorno.spool / "config.json").read_text(encoding="utf-8"))
+    proyectos = [str(perfil / ".claude" / "projects"), str(config_dir / "projects")]
+    # Claude Code para Windows guarda las conversaciones en <CLAUDE_CONFIG_DIR>\\projects
+    # y lee <CLAUDE_CONFIG_DIR>\\settings.json; el intermediario no reenvía la variable.
+    assert config["transcript_roots"] == ["~/.claude/projects", *proyectos], config
+    assert datos["raices_añadidas"] == proyectos, datos
+    assert datos["settings_windows"] == "D:\\ConfigClaude\\settings.json", datos
+    assert "D:\\ConfigClaude\\settings.json" in datos["siguiente_paso"], datos
+    assert any("CLAUDE_CONFIG_DIR=D:\\ConfigClaude" in m for m in datos["mensajes"]), datos
+    # claude.exe ve esa raíz como //d/... en las reglas de lectura del agente.
+    assert autoingesta.reglas_raiz_windows(config_dir / "projects", montaje=str(montaje), distro="Ubuntu") == [
+        "//d/ConfigClaude/projects"]
+    # Una carpeta que no se ve desde WSL falla cerrado y no escribe nada.
+    cmd_simulado(montaje, {"USERPROFILE": usuario, "CLAUDE_CONFIG_DIR": "E:\\NoMontada\\cfg"})
+    otra = Entorno(perfil / "otra" if (perfil / "otra").mkdir() is None else perfil, crear_config=False)
+    with wsl_simulado(montaje):
+        try:
+            autoingesta.activar(otra.vault, environ=env, wsl=True, windows=True)
+        except AutoingestaError as exc:
+            assert exc.code == "AGENT_WINDOWS_UNAVAILABLE" and "E:\\NoMontada\\cfg" in str(exc), exc
+        else:
+            raise AssertionError("se esperaba AGENT_WINDOWS_UNAVAILABLE")
+    assert not otra.spool.exists()
+    # Sin la variable (cmd.exe repite %CLAUDE_CONFIG_DIR%), solo el perfil.
+    def corre(salida: bytes = b"", error: Exception | None = None):
+        def ejecutar(*a, **k):
+            assert a[0][1:] == ["/d", "/u", "/c", "echo", "%CLAUDE_CONFIG_DIR%"], a
+            if error is not None:
+                raise error
+            return subprocess.CompletedProcess(a, 0, stdout=salida)
+        return ejecutar
+    with wsl_simulado(montaje):
+        assert autoingesta.config_claude_windows({}, ejecutar=corre("%CLAUDE_CONFIG_DIR%\r\n".encode("utf-16-le"))) is None
+        assert autoingesta.config_claude_windows({}, ejecutar=corre(b"%claude_config_dir%\r\n")) is None
+        assert autoingesta.config_claude_windows({}, ejecutar=corre("D:\\ConfigClaude\r\n".encode("utf-16-le"))) == (
+            config_dir, "D:\\ConfigClaude")
+        # Si no se puede saber, no se supone que no existe: las conversaciones se perderían.
+        for ejecutar in (corre(error=subprocess.TimeoutExpired("cmd", 10)), corre(b"")):
+            try:
+                autoingesta.config_claude_windows({}, ejecutar=ejecutar)
+            except AutoingestaError as exc:
+                assert exc.code == "AGENT_WINDOWS_UNAVAILABLE", exc
+            else:
+                raise AssertionError("se esperaba AGENT_WINDOWS_UNAVAILABLE")
 
 
 @con_entorno
@@ -2448,6 +2555,321 @@ def test_cli_activar_con_raiz_de_transcripciones(base: Path) -> None:
     assert datos["raices_añadidas"] == [str(extra)] and "wsl" not in datos
     assert cargar_config(entorno.vault)["transcript_roots"] == ["~/.claude/projects", str(extra)]
 
+
+# ---------------------------------------------------------------------------
+# Regresiones de la segunda revisión de la rama de Windows
+
+
+def _excluir(entorno: Entorno, *patrones: str) -> None:
+    valores = json.loads((entorno.spool / "config.json").read_text(encoding="utf-8"))
+    valores["proyectos_excluidos"] = list(patrones)
+    escribir_json_atomico(entorno.spool, "config.json", valores)
+
+
+def _meta_pendiente(entorno: Entorno, identificador: str) -> dict:
+    return json.loads((entorno.spool / "pendiente" / (identificador + ".json")).read_text(encoding="utf-8"))
+
+
+@con_entorno
+def test_hook_de_windows_excluye_proyectos_fuera_del_perfil(base: Path) -> None:
+    # El hook traducía el cwd antes de que la captura reconociera la sesión de
+    # Windows: con un proyecto en D:\ (fuera de C:\Users\<usuario>), los
+    # patrones en forma de Windows y sin mayúsculas no se aplicaban.
+    montaje, perfil = perfil_simulado(base)
+    for carpeta in ("Confidencial", "Abierto"):
+        (montaje / "d" / "Trabajo" / carpeta).mkdir(parents=True)
+    entorno = Entorno(perfil)
+    entorno.escribir(conversacion(3))
+    transcripcion_w = "C:\\" + str(entorno.transcripcion.relative_to(montaje / "c")).replace("/", "\\")
+    env = entorno.env(CLAUDE_OBSIDIAN_AUTOINGESTA="1", WSL_DISTRO_NAME="Ubuntu")
+
+    def hook(cwd_w, session_id: str, transcripcion: str = transcripcion_w) -> None:
+        datos = {"session_id": session_id, "transcript_path": transcripcion, "hook_event_name": "PreCompact"}
+        if cwd_w is not None:
+            datos["cwd"] = cwd_w
+        assert capturar_desde_hook(io.BytesIO(json.dumps(datos).encode("utf-8")), env) == 0
+
+    with wsl_simulado(montaje):
+        for numero, patron in enumerate(("D:\\Trabajo\\Confidencial", "d:/trabajo/confidencial", "CONFIDENCIAL",
+                                         "D:\\Trabajo\\Conf*")):
+            _excluir(entorno, patron)
+            hook("D:\\Trabajo\\Confidencial", f"excluida-{numero}")
+            assert entorno.pendientes() == [], patron
+        # Un proyecto no excluido en D:\ se captura con el nombre de su carpeta.
+        _excluir(entorno, "D:\\Trabajo\\Confidencial")
+        hook("D:\\Trabajo\\Abierto", "abierto")
+        (identificador,) = entorno.pendientes()
+        assert _meta_pendiente(entorno, identificador)["proyecto"] == "Abierto"
+        # Por la vía del hook, "~" también es el perfil de Windows.
+        (perfil / "clientes" / "secreto").mkdir(parents=True)
+        _excluir(entorno, "~\\clientes\\secreto")
+        hook("C:\\Users\\" + USUARIO_FICTICIO + "\\clientes\\secreto", "perfil")
+        assert entorno.pendientes() == [identificador]
+
+        # Sin cwd en la entrada, el de la transcripción (en forma de Windows) se
+        # traduce: exclusión por nombre y nombre del proyecto correctos.
+        sin_cwd = entorno.proyectos / "sin-cwd.jsonl"
+        cwd_meta = "C:\\Users\\" + USUARIO_FICTICIO + "\\clientes\\secreto"
+        sin_cwd.write_bytes(jsonl([dict(e, cwd=cwd_meta) for e in conversacion(3)]))
+        sin_cwd_w = "C:\\" + str(sin_cwd.relative_to(montaje / "c")).replace("/", "\\")
+        _excluir(entorno, "secreto")
+        hook(None, "sin-cwd", sin_cwd_w)
+        assert entorno.pendientes() == [identificador]
+        resultado = capturar_transcripcion(entorno.vault, sin_cwd, "sin-cwd-manual", "manual", None, env)
+        assert resultado == {"estado": "excluida", "motivo": "proyecto"}, resultado
+        _excluir(entorno)
+        resultado = capturar_transcripcion(entorno.vault, sin_cwd, "sin-cwd-manual", "manual", None, env)
+        assert resultado["estado"] == "capturado", resultado
+        assert _meta_pendiente(entorno, resultado["id"])["proyecto"] == "secreto"
+
+        # La recaptura guarda las rutas originales: al repetirse, la sesión
+        # sigue reconociéndose como de Windows.
+        bloqueo = entorno.spool / "capturar.lock"
+        bloqueo.mkdir()
+        escribir_json_atomico(bloqueo, "owner.json",
+                              {"pid": os.getpid(), "host": socket.gethostname(), "started_epoch": time.time()})
+        original = autoingesta.ESPERA_BLOQUEO_CAPTURA
+        autoingesta.ESPERA_BLOQUEO_CAPTURA = 0.1
+        try:
+            hook("D:\\Trabajo\\Confidencial", "aplazada")
+        finally:
+            autoingesta.ESPERA_BLOQUEO_CAPTURA = original
+        (marca,) = list((entorno.spool / "recaptura").glob("*.json"))
+        datos = json.loads(marca.read_text(encoding="utf-8"))
+        assert datos["cwd"] == "D:\\Trabajo\\Confidencial" and datos["transcript_path"] == transcripcion_w, datos
+        autoingesta.eliminar_bloqueo(bloqueo)
+        _excluir(entorno, "confidencial")
+        resultados = autoingesta.procesar_recapturas(entorno.vault, entorno.spool, env)
+        assert resultados == [{"estado": "excluida", "motivo": "proyecto"}], resultados
+
+
+@con_entorno
+def test_cwd_de_windows_sin_equivalente_en_wsl_no_se_captura(base: Path) -> None:
+    # Una carpeta de red, otra distribución o una unidad sin montar no permiten
+    # buscar .segundo-cerebro-ignorar: la sesión no se captura (falla cerrado).
+    montaje, perfil = perfil_simulado(base)
+    entorno = Entorno(perfil)
+    entorno.escribir(conversacion(3))
+    env = entorno.env(CLAUDE_OBSIDIAN_AUTOINGESTA="1", WSL_DISTRO_NAME="Ubuntu")
+    with wsl_simulado(montaje):
+        for numero, cwd_w in enumerate(("\\\\servidor\\compartido\\clientes\\secreto",
+                                        "\\\\wsl.localhost\\OtraDistro\\srv\\proyecto",
+                                        "E:\\sin\\montar")):
+            resultado = capturar_transcripcion(entorno.vault, entorno.transcripcion, f"s{numero}", "manual", cwd_w, env)
+            assert resultado == {"estado": "excluida", "motivo": "ruta_sin_equivalente"}, (cwd_w, resultado)
+        assert entorno.pendientes() == []
+        registro = (entorno.spool / "ejecutor.log").read_text(encoding="utf-8")
+        assert registro.count("sin equivalente en WSL") == 3, registro
+        # La misma distribución sí tiene equivalente y se captura.
+        propia = "\\\\wsl.localhost\\Ubuntu" + str(entorno.cwd).replace("/", "\\")
+        resultado = capturar_transcripcion(entorno.vault, entorno.transcripcion, "propia", "manual", propia, env)
+        assert resultado["estado"] == "capturado", resultado
+    assert rutas_windows.es_ruta_windows("C:\\x") and rutas_windows.es_ruta_windows("c:/x")
+    assert rutas_windows.es_ruta_windows("\\\\srv\\r") and rutas_windows.es_ruta_windows("//wsl$/Ubuntu/x")
+    assert not rutas_windows.es_ruta_windows(CASA + "/ana") and not rutas_windows.es_ruta_windows("")
+    assert not rutas_windows.es_ruta_windows(None) and not rutas_windows.es_ruta_windows("relativa\\x")
+
+
+@con_entorno
+def test_captura_manual_con_rutas_traducidas_por_el_intermediario(base: Path) -> None:
+    # autoingesta capturar desde Windows: el intermediario traduce --transcripcion
+    # y --cwd (C:\\... → /mnt/c/..., E:\\x → /mnt/e/x aunque E: no esté montada).
+    # La sesión se reconoce como de Windows por la transcripción, en un disco
+    # de Windows, aunque el proyecto esté fuera del perfil.
+    montaje, perfil = perfil_simulado(base)
+    confidencial = montaje / "d" / "Trabajo" / "Confidencial"
+    confidencial.mkdir(parents=True)
+    entorno = Entorno(perfil)
+    entorno.escribir(conversacion(3))
+    env = entorno.env(CLAUDE_OBSIDIAN_AUTOINGESTA="1", WSL_DISTRO_NAME="Ubuntu")
+
+    def capturar(cwd: str, session_id: str, entorno_captura: dict = env) -> dict:
+        return capturar_transcripcion(entorno.vault, entorno.transcripcion, session_id, "manual", cwd, entorno_captura)
+
+    with wsl_simulado(montaje):
+        for numero, patron in enumerate(("D:\\Trabajo\\Conf*", "CONFIDENCIAL", "d:/trabajo/confidencial")):
+            _excluir(entorno, patron)
+            assert capturar(str(confidencial), f"d-{numero}") == {"estado": "excluida", "motivo": "proyecto"}, patron
+        _excluir(entorno)
+        # Unidad sin montar, ya traducida: no se puede comprobar .segundo-cerebro-ignorar.
+        resultado = capturar(str(montaje / "e" / "sin" / "montar"), "sin-montar")
+        assert resultado == {"estado": "excluida", "motivo": "ruta_sin_equivalente"}, resultado
+        # Una carpeta que ya no existe en una unidad montada sí se captura: los
+        # .segundo-cerebro-ignorar de las carpetas superiores siguen ahí.
+        (perfil / "clientes").mkdir()
+        (perfil / "clientes" / ".segundo-cerebro-ignorar").write_bytes(b"")
+        resultado = capturar(str(perfil / "clientes" / "borrada"), "borrada-excluida")
+        assert resultado == {"estado": "excluida", "motivo": "archivo"}, resultado
+        resultado = capturar(str(montaje / "c" / "borrada"), "borrada")
+        assert resultado["estado"] == "capturado", resultado
+        assert entorno.pendientes() == [resultado["id"]]
+
+        # Proyecto de Windows abierto dentro de Ubuntu (\\wsl.localhost\\Ubuntu\\home\\...):
+        # "~" es la carpeta personal de Ubuntu, no el perfil de Windows de la
+        # transcripción.
+        casa_linux = base / "casa-linux"
+        secreto = casa_linux / "clientes" / "secreto"
+        secreto.mkdir(parents=True)
+        env_linux = dict(env, HOME=str(casa_linux))
+        unc = "\\\\wsl.localhost\\Ubuntu" + str(secreto).replace("/", "\\")
+        _excluir(entorno, "~/clientes/secreto")
+        resultado = capturar(unc, "unc", env_linux)
+        assert resultado == {"estado": "excluida", "motivo": "proyecto"}, resultado
+        _excluir(entorno)
+        (casa_linux / "clientes" / ".segundo-cerebro-ignorar").write_bytes(b"")
+        resultado = capturar(unc, "unc-archivo", env_linux)
+        assert resultado == {"estado": "excluida", "motivo": "archivo"}, resultado
+    assert rutas_windows.unidad_de_ruta(str(montaje / "e" / "x"), montaje=str(montaje)) == str(montaje / "e")
+    assert rutas_windows.unidad_de_ruta(str(montaje / "e"), montaje=str(montaje)) == str(montaje / "e")
+    assert rutas_windows.unidad_de_ruta(str(montaje / "wsl" / "x"), montaje=str(montaje)) is None
+    assert rutas_windows.unidad_de_ruta(CASA + "/ana", montaje=str(montaje)) is None
+
+
+@con_entorno
+def test_linea_resultado_deja_la_sesion_en_ok(base: Path) -> None:
+    # Con código 0 y una línea RESULTADO de error, sesion_agente.json quedaba en
+    # sin_sesion y el hook Stop seguía pidiendo claude auth login.
+    entorno = EntornoEjecutor(base)
+    entorno.escribir(conversacion(2))
+    identificador = entorno.capturar()["id"]
+    autoingesta.guardar_sesion_agente(entorno.spool, autoingesta.SESION_SIN, windows=False)
+    assert autoingesta.estado(entorno.vault)["sesion_agente"] == "sin_sesion"
+    resultado = entorno.ejecutar(modo="error_cero")
+    assert resultado["procesados"] == [{"id": identificador, "estado": "pendiente"}], resultado
+    meta = entorno.meta("pendiente", identificador)
+    assert meta["ultimo_error"] == "WORKFLOW_INCOMPLETE" and meta["intentos"] == 1, meta
+    estado = autoingesta.estado(entorno.vault)
+    assert estado["sesion_agente"] == "ok" and "sesion_agente_mensaje" not in estado, estado
+    # La línea RESULTADO basta: no hace falta consultar auth status.
+    assert entorno.llamadas_auth() == []
+
+
+def test_envoltorio_no_aborta_si_taskkill_escribe_en_stderr() -> None:
+    # Con $ErrorActionPreference = 'Stop', Windows PowerShell 5.1 convierte el
+    # stderr de un programa redirigido con 2>&1 en un error terminante.
+    script = autoingesta.ENVOLTORIO_WINDOWS
+    assert script.startswith("$ErrorActionPreference = 'Stop'")
+    lanzado = script.index("$proceso = [System.Diagnostics.Process]::Start($psi)")
+    continuar = script.index("$ErrorActionPreference = 'Continue'")
+    taskkill = script.index("& $taskkill")
+    assert lanzado < continuar < taskkill
+    (linea_taskkill,) = [l.strip() for l in script.splitlines() if "& $taskkill" in l]
+    assert linea_taskkill.startswith("try {") and linea_taskkill.endswith("catch { }"), linea_taskkill
+    assert script.index("$codigo = 124") > taskkill and script.rstrip().endswith("exit $codigo")
+
+
+@con_entorno
+def test_perfil_de_windows_en_utf16(base: Path) -> None:
+    # cmd.exe /u escribe en UTF-16LE: también sirven perfiles fuera de cp850.
+    montaje, _perfil = perfil_simulado(base)
+    llamadas: list = []
+
+    def corre(salida: bytes):
+        def ejecutar(argumentos, **_k):
+            llamadas.append(list(argumentos))
+            return subprocess.CompletedProcess(argumentos, 0, stdout=salida)
+        return ejecutar
+
+    with wsl_simulado(montaje):
+        for nombre in ("Иван", "山田", "José"):
+            carpeta = montaje / "c" / "Users" / nombre
+            carpeta.mkdir()
+            salida = ("C:\\Users\\" + nombre + "\r\n").encode("utf-16-le")
+            assert autoingesta.perfil_windows({}, ejecutar=corre(salida)) == carpeta, nombre
+        assert all(a[1:] == ["/d", "/u", "/c", "echo", "%USERPROFILE%"] for a in llamadas), llamadas
+        # Sin UTF-16 (por ejemplo, si /u no se respetara) siguen valiendo las páginas de consola.
+        assert autoingesta.perfil_windows({}, ejecutar=corre("C:\\Users\\José\r\n".encode("cp850"))) == carpeta
+        assert autoingesta.perfil_windows({}, ejecutar=corre("%USERPROFILE%\r\n".encode("utf-16-le"))) is None
+
+
+def _espera_ruta_no_admitida(funcion, *args, **kwargs) -> AutoingestaError:
+    try:
+        funcion(*args, **kwargs)
+    except AutoingestaError as exc:
+        assert exc.code == "AGENT_PATH_NOT_SUPPORTED", exc.code
+        return exc
+    raise AssertionError("se esperaba AGENT_PATH_NOT_SUPPORTED")
+
+
+@con_entorno
+def test_rutas_que_no_caben_en_las_reglas_del_agente(base: Path) -> None:
+    # --allowedTools se separa en comas y espacios fuera de paréntesis, sin
+    # contar niveles: un ")" seguido de un espacio parte la regla.
+    partir = autoingesta.partir_reglas
+    assert partir('Read,Grep Bash(python3 "/a b/c.py" workflow apply:*),Edit(/x/Obsidian (iCloud)/**)') == [
+        "Read", "Grep", 'Bash(python3 "/a b/c.py" workflow apply:*)', "Edit(/x/Obsidian (iCloud)/**)"]
+    assert partir('Bash(python3 "D:/Perfiles/Ana (Trabajo)/c.py" workflow inspect:*)') == [
+        'Bash(python3 "D:/Perfiles/Ana (Trabajo)/c.py"', "workflow", "inspect:*)"]
+    comprobar = autoingesta.comprobar_regla
+    # Se admiten: espacios, tildes y un paréntesis que no va seguido de un espacio.
+    comprobar("Edit(//d/Notas/Obsidian (iCloud)/**)", "D:/Notas/Obsidian (iCloud)", "la bóveda", patron=True)
+    comprobar('Bash(python3 "/opt/Mi bóveda/c.py" workflow apply:*)', "/opt/Mi bóveda/c.py", "la CLI", patron=False)
+    for regla, ruta, patron in (
+        ('Bash(python3 "D:/Perfiles/Ana (Trabajo)/c.py" workflow inspect:*)', "D:/Perfiles/Ana (Trabajo)/c.py", False),
+        ("Edit(//d/Notas (2024)/Mi bóveda/**)", "D:/Notas (2024)/Mi bóveda", True),
+        ("Edit(//d/Notas/a), b/**)", "D:/Notas/a), b", True),
+        ("Edit(//d/Notas/[2024] Notas/**)", "D:/Notas/[2024] Notas", True),
+        ("Read(/x/y*z/**)", "/x/y*z", True),
+        ('Bash(python3 "/x/"y"/c.py" workflow apply:*)', '/x/"y"/c.py', False),
+        # En macOS y Linux "\\" es parte del nombre; la regla lo leería como "/".
+        ("Edit(//x/a\\b/**)", "/x/a\\b", True),
+        # La sintaxis de gitignore descarta los espacios finales: la regla
+        # nombraría "/x/Notas" en lugar de "/x/Notas ".
+        ("Edit(//x/Notas /**)", "/x/Notas ", True),
+        ("Read(//x/Notas \t/**)", "/x/Notas \t/", True),
+    ):
+        exc = _espera_ruta_no_admitida(comprobar, regla, ruta, "la ruta", patron=patron)
+        assert ruta in str(exc), str(exc)
+    exc = _espera_ruta_no_admitida(comprobar, 'Bash(python3 "D:/A (B)/c.py" workflow apply:*)', "D:/A (B)/c.py",
+                                   "la CLI", patron=False)
+    assert "--allowedTools o --disallowedTools" in str(exc), str(exc)
+    # Un espacio dentro de la ruta, o una barra invertida en una regla Bash, sí caben.
+    comprobar("Edit(//x/Notas /Mi bóveda/**)", "/x/Notas /Mi bóveda", "la bóveda", patron=True)
+    comprobar('Bash(python3 "/x/a\\b/c.py" workflow apply:*)', "/x/a\\b/c.py", "la CLI", patron=False)
+    # Las reglas del agente de macOS y Linux aplican la misma comprobación.
+    assert "Edit(//x/Obsidian (iCloud)/**)" in autoingesta.herramientas_prohibidas(Path("/x/Obsidian (iCloud)"), [])
+    _espera_ruta_no_admitida(autoingesta.herramientas_prohibidas, Path("/x/Notas (2024)/Mi bóveda"), [])
+    _espera_ruta_no_admitida(autoingesta.herramientas_prohibidas, Path("/x/v"), [Path("/x/[r]")])
+    _espera_ruta_no_admitida(autoingesta.herramientas_agente, "python3", Path("/tmp/a (b) c"))
+
+    # activar lo comprueba antes de escribir nada.
+    raro = base / "Notas [2024]"
+    raro.mkdir()
+    entorno = Entorno(raro, crear_config=False)
+    exc = _espera_ruta_no_admitida(autoingesta.activar, entorno.vault, environ=entorno.env())
+    assert "la ruta de la bóveda" in str(exc), str(exc)
+    assert not entorno.spool.exists()
+
+    # En modo Windows, un perfil con ")" parte la regla Bash de la CLI (tras la
+    # ruta siempre va un espacio), aunque las reglas Read y Edit lo admitan.
+    (base / "mnt" / "c").mkdir(parents=True)
+    montaje = (base / "mnt").resolve()
+    perfil = montaje / "c" / "Users" / "Ana (Trabajo)"
+    temporal = perfil / "AppData" / "Local" / "Temp"
+    temporal.mkdir(parents=True)
+    exe = perfil / ".local" / "bin" / "claude.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"")
+    cli = cli_simulada(perfil)
+    windows = Entorno(perfil, config={"agente": {"comando": [str(exe), "-p"], "argumentos_extra": [],
+                                                  "timeout_segundos": 60}})
+    windows.escribir(conversacion(2))
+    identificador = windows.capturar()["id"]
+    config = cargar_config(windows.vault)
+    base_auto = windows.spool.resolve()
+    meta = autoingesta.mover_elemento(base_auto, identificador, "pendiente", "procesando")
+    trabajo = Path(tempfile.mkdtemp(prefix="claude-obsidian-autoingesta-", dir=str(temporal))).resolve()
+    with wsl_simulado(montaje):
+        exc = _espera_ruta_no_admitida(
+            autoingesta.plan_agente, config, raiz=windows.vault.resolve(), base=base_auto, metadatos=meta,
+            operation_id="autoingesta-" + identificador, politica_sha="0" * 64, trabajo=trabajo,
+            environ={"PATH": "/usr/bin", "HOME": str(windows.home), "WSL_DISTRO_NAME": "Ubuntu"},
+            windows=True, cli=cli, powershell="/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe",
+        )
+    assert "Ana (Trabajo)" in str(exc) and "CLI" in str(exc), str(exc)
+    assert not (trabajo / autoingesta.ARCHIVO_ENVOLTORIO).exists()
+
+
 PRUEBAS = [
     test_normalizacion_claude_code,
     test_render_es_determinista_y_recorta,
@@ -2503,6 +2925,7 @@ PRUEBAS = [
     test_lanzamiento_del_ejecutor_en_wsl,
     test_hook_en_wsl_lanza_desde_windows,
     test_activar_en_wsl_anade_raiz_y_agente,
+    test_activar_windows_con_claude_config_dir,
     test_detalles_del_envoltorio_y_del_log_en_windows,
     test_paquete_del_ayudante_de_la_e2e_de_windows_pasa_la_politica,
     test_cli_activar_con_raiz_de_transcripciones,
@@ -2516,6 +2939,13 @@ PRUEBAS = [
     test_exclusiones_con_rutas_de_windows,
     test_raices_de_transcripcion_en_forma_de_windows,
     test_content_file_limitado_en_la_autoingesta,
+    test_hook_de_windows_excluye_proyectos_fuera_del_perfil,
+    test_cwd_de_windows_sin_equivalente_en_wsl_no_se_captura,
+    test_captura_manual_con_rutas_traducidas_por_el_intermediario,
+    test_linea_resultado_deja_la_sesion_en_ok,
+    test_envoltorio_no_aborta_si_taskkill_escribe_en_stderr,
+    test_perfil_de_windows_en_utf16,
+    test_rutas_que_no_caben_en_las_reglas_del_agente,
 ]
 
 

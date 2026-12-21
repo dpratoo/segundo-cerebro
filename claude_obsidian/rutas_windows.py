@@ -26,6 +26,7 @@ PLATAFORMA: Optional[str] = None
 _UNIDAD = re.compile(r"^([A-Za-z]):[\\/](.*)$", re.S)
 _UNIDAD_SOLA = re.compile(r"^([A-Za-z]):[\\/]?$")
 _UNC_WSL = re.compile(r"^[\\/]{2}(?:wsl\.localhost|wsl\$)[\\/]([^\\/]+)(?:[\\/](.*))?$", re.S | re.I)
+_UNC = re.compile(r"^\\\\[^\\/]")
 
 
 def _es_linux(plataforma: Optional[str]) -> bool:
@@ -74,6 +75,20 @@ def es_wsl(
         return "microsoft" in leer("/proc/version").lower()
     except OSError:
         return False
+
+
+def es_ruta_windows(texto: object) -> bool:
+    """True si ``texto`` tiene forma de ruta de Windows.
+
+    Cuenta ``C:\\...``, ``C:/...``, ``C:`` y las rutas UNC (``\\\\servidor\\...``,
+    ``\\\\wsl.localhost\\<distro>\\...``). No mira la plataforma ni el disco: sirve
+    para saber si una ruta vino de Claude Code para Windows y si, después de
+    ``ruta_desde_windows``, quedó sin equivalente en WSL.
+    """
+
+    if not isinstance(texto, str) or not texto:
+        return False
+    return bool(_UNIDAD.match(texto) or _UNIDAD_SOLA.match(texto) or _UNC_WSL.match(texto) or _UNC.match(texto))
 
 
 def ruta_desde_windows(
@@ -144,6 +159,23 @@ def ruta_a_windows(
         base = separador * 2 + "wsl.localhost" + separador + distro
         return base + (separador + cola.replace("/", separador) if cola else "")
     return None
+
+
+def unidad_de_ruta(ruta: "str | os.PathLike[str]", *, montaje: Optional[str] = None) -> Optional[str]:
+    """Carpeta de la unidad de Windows (``<montaje>/<letra>``) que contiene ``ruta``, o None.
+
+    Solo mira el texto: la unidad puede no estar montada (el intermediario
+    traduce ``E:\\x`` a ``/mnt/e/x`` igual que ``wslpath``).
+    """
+
+    prefijo = montaje_actual(montaje).rstrip("/") + "/"
+    texto = os.fspath(ruta).replace("\\", "/")
+    if not texto.startswith(prefijo):
+        return None
+    letra = texto[len(prefijo):].split("/", 1)[0]
+    if len(letra) != 1 or not letra.isalpha():
+        return None
+    return prefijo + letra
 
 
 def perfil_de_ruta(ruta: str, *, montaje: Optional[str] = None) -> Optional[str]:

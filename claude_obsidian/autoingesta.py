@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Dict, List, Mapping, Optional, Tuple
 
 from .conversation import (
+    ARCHIVO_IGNORAR,
     AutoingestaError,
     Turno,
     excluido_por_archivo,
@@ -46,6 +47,8 @@ from .paths import (
     resolve_vault_root,
 )
 from .rutas_windows import (
+    unidad_de_ruta,
+    es_ruta_windows,
     es_wsl,
     montaje_actual,
     perfil_de_ruta,
@@ -965,12 +968,11 @@ def capturar_transcripcion(
 
     # Claude Code para Windows entrega rutas de Windows (C:\Users\...) aunque
     # el núcleo corra en WSL: se traducen a /mnt/<unidad>/... antes de usarlas.
-    transcript_path = ruta_desde_windows(os.fspath(transcript_path), environ=env)
-    cwd_windows = False
-    if cwd is not None:
-        traducido = ruta_desde_windows(os.fspath(cwd), environ=env)
-        cwd_windows = traducido != os.fspath(cwd)
-        cwd = traducido
+    # Se guardan las originales: su forma decide si la sesión es de Windows y
+    # son las que se repiten en una recaptura.
+    transcript_original = os.fspath(transcript_path)
+    cwd_original = None if cwd is None else os.fspath(cwd)
+    transcript_path = ruta_desde_windows(transcript_original, environ=env)
     data = leer_transcripcion(
         transcript_path,
         raices=raices_transcripcion(config, env),
@@ -981,17 +983,45 @@ def capturar_transcripcion(
         session_id = meta_transcripcion.get("session_id") or Path(transcript_path).stem
     if not _ID_SESION.match(session_id or ""):
         raise AutoingestaError("INVALID_SESSION_ID", "session_id inválido")
-    if cwd is None:
-        cwd = meta_transcripcion.get("cwd")
-    proyecto = canonical(cwd).name if cwd else "desconocido"
+    cwd_fuente = cwd_original
+    if not cwd_fuente:
+        # Sin cwd se usa el de la transcripción, que en Claude Code para
+        # Windows también viene en forma de Windows.
+        cwd_meta = meta_transcripcion.get("cwd")
+        cwd_fuente = cwd_meta if isinstance(cwd_meta, str) and cwd_meta else None
+    cwd = None if cwd_fuente is None else ruta_desde_windows(cwd_fuente, environ=env)
+    en_wsl = es_wsl(env)
+    # Sesión de Claude Code para Windows: rutas en forma de Windows (las del
+    # hook) o, ya traducidas por el intermediario (captura manual), una
+    # transcripción en un disco de Windows o un cwd dentro de un perfil de
+    # Windows. Claude Code de Linux dentro de WSL guarda sus transcripciones
+    # en el disco de Linux.
+    sesion_windows = (
+        es_ruta_windows(transcript_original)
+        or es_ruta_windows(cwd_fuente)
+        or (en_wsl and unidad_de_ruta(transcript_path) is not None)
+        or (en_wsl and cwd is not None and perfil_de_ruta(os.fspath(cwd)) is not None)
+    )
+    # Una carpeta de Windows sin equivalente en WSL (carpeta de red, otra
+    # distribución, unidad sin montar) no permite buscar .segundo-cerebro-ignorar
+    # ni comparar exclusiones por ruta: esa sesión no se captura. El
+    # intermediario traduce E:\x a /mnt/e/x aunque E: no esté montada.
+    unidad = unidad_de_ruta(cwd) if cwd is not None and en_wsl else None
+    cwd_sin_equivalente = cwd is not None and (
+        es_ruta_windows(cwd) or (unidad is not None and not os.path.isdir(unidad))
+    )
+    proyecto = canonical(cwd).name if cwd and not cwd_sin_equivalente else "desconocido"
     home = env.get("HOME")
     patrones_excluidos = list(config["proyectos_excluidos"])
     sin_mayusculas = False
-    if cwd_windows or (cwd and perfil_de_ruta(os.fspath(cwd)) is not None and es_wsl(env)):
-        # Sesión de Claude Code para Windows: "~" es el perfil de Windows (no el
-        # HOME de WSL), los patrones pueden venir en forma de Windows y las
-        # rutas de Windows no distinguen mayúsculas.
-        perfil = perfil_de_ruta(os.fspath(cwd)) or perfil_de_ruta(os.fspath(transcript_path))
+    if sesion_windows:
+        # Los patrones pueden venir en forma de Windows y las rutas de Windows
+        # no distinguen mayúsculas. "~" es el perfil de Windows si el proyecto
+        # está dentro de él; en otra carpeta (D:\..., C:\dev o dentro de la
+        # distribución, \\wsl.localhost\<distro>\home\...) sigue siendo el
+        # HOME de Linux, como en Claude Code de Linux: un "~" de Windows no
+        # podría coincidir con esas rutas.
+        perfil = perfil_de_ruta(os.fspath(cwd)) if cwd and not cwd_sin_equivalente else None
         if perfil is not None:
             home = perfil
         patrones_excluidos = [ruta_desde_windows(patron, environ=env) for patron in patrones_excluidos]
@@ -1003,7 +1033,7 @@ def capturar_transcripcion(
     espera = ESPERA_BLOQUEO_CAPTURA_FINAL if evento == "SessionEnd" else ESPERA_BLOQUEO_CAPTURA
     if not tomar_bloqueo(bloqueo, espera=espera, obsoleto=OBSOLETO_BLOQUEO_CAPTURA):
         # No se pierde: el ejecutor (o la siguiente captura manual) la repite.
-        registrar_recaptura(base, session_id, transcript_path, evento, cwd)
+        registrar_recaptura(base, session_id, transcript_original, evento, cwd_original)
         registrar(base, f"captura aplazada ({evento}): bloqueo de captura ocupado")
         return {"estado": "ocupado", "aplazada": True}
     try:
@@ -1014,6 +1044,14 @@ def capturar_transcripcion(
             return {"estado": "excluida", "motivo": "frase"}
         if proyecto.startswith(PREFIJO_TRABAJO):
             return {"estado": "excluida", "motivo": "ejecutor"}
+        if cwd_sin_equivalente:
+            registrar(
+                base,
+                "captura omitida: la carpeta de la sesión es una ruta de Windows sin equivalente en WSL "
+                "(carpeta de red, otra distribución o unidad sin montar); no se puede comprobar "
+                f"{ARCHIVO_IGNORAR}",
+            )
+            return {"estado": "excluida", "motivo": "ruta_sin_equivalente"}
         if excluido_por_archivo(cwd, home):
             return {"estado": "excluida", "motivo": "archivo"}
         if excluido_por_proyecto(cwd, patrones_excluidos, home, sin_mayusculas=sin_mayusculas):
@@ -1410,13 +1448,13 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
             return 0
         if not isinstance(cwd, str) or not cwd:
             cwd = None
-        transcript_path = ruta_desde_windows(transcript_path, environ=environ)
-        if cwd is not None:
-            cwd = ruta_desde_windows(cwd, environ=environ)
+        # capturar_transcripcion recibe las rutas tal como llegaron (C:\..., \\...):
+        # las traduce ella misma y su forma indica una sesión de Claude Code
+        # para Windows. Aquí el cwd traducido solo sirve para resolver la bóveda.
         try:
             seleccion = resolve_vault_root(
                 None,
-                start=cwd,
+                start=None if cwd is None else ruta_desde_windows(cwd, environ=environ),
                 environ=environ,
                 plugin_root=PLUGIN_ROOT,
                 allow_plugin_root=False,
@@ -1806,29 +1844,99 @@ def _ruta_regla(ruta: Path) -> str:
     return "/" + texto if texto.startswith("/") else "//" + texto
 
 
+# Rutas dentro de las reglas de permisos del agente. --allowedTools y
+# --disallowedTools llegan como un solo argumento: la CLI de Claude Code corta
+# en las comas y los espacios que quedan fuera de paréntesis y, sin contar
+# niveles, da el paréntesis por cerrado en el primer ")". Tras un ")" de la
+# ruta, el siguiente espacio o coma parte la regla (en las reglas Bash siempre
+# lo hay: la ruta va seguida de " workflow ..."). Además, las reglas Read y
+# Edit siguen la sintaxis de gitignore, donde [ ] * ? son comodines.
+ERROR_RUTA_REGLA = "AGENT_PATH_NOT_SUPPORTED"
+_COMODINES_REGLA = "[]*?"
+
+
+def partir_reglas(texto: str) -> List[str]:
+    """Separa una lista de reglas como la CLI de Claude Code separa ``--allowedTools``."""
+
+    reglas: List[str] = []
+    actual = ""
+    dentro = False
+    for caracter in texto:
+        if caracter in ", " and not dentro:
+            if actual.strip():
+                reglas.append(actual.strip())
+            actual = ""
+            continue
+        if caracter == "(":
+            dentro = True
+        elif caracter == ")":
+            dentro = False
+        actual += caracter
+    if actual.strip():
+        reglas.append(actual.strip())
+    return reglas
+
+
+def comprobar_regla(regla: str, ruta: "str | os.PathLike[str]", que: str, *, patron: bool) -> None:
+    """Lanza ``AGENT_PATH_NOT_SUPPORTED`` si ``ruta`` no cabe intacta en ``regla``.
+
+    ``patron`` indica una regla Read o Edit (comodines de gitignore); si no, es
+    una regla Bash con la ruta entre comillas dobles.
+    """
+
+    texto = os.fspath(ruta)
+    motivo: Optional[str] = None
+    if patron:
+        especiales = [c for c in _COMODINES_REGLA if c in texto]
+        if especiales:
+            motivo = "contiene " + " ".join(especiales) + ", que en las reglas Read y Edit son comodines"
+        elif "\\" in texto:
+            # Las reglas usan "/": en macOS y Linux, "\" es parte del nombre.
+            motivo = "contiene \\, que la regla convertiría en /"
+        elif texto.rstrip("/")[-1:].isspace():
+            # Claude Code quita el "/**" final y la sintaxis de gitignore
+            # descarta los espacios finales: la regla nombraría otra carpeta.
+            motivo = "termina en un espacio, que las reglas Read y Edit descartan"
+    elif '"' in texto:
+        motivo = "contiene comillas dobles"
+    if motivo is None and partir_reglas(regla) != [regla]:
+        motivo = (
+            "tras un ')' de la ruta, el siguiente espacio o coma parte la regla en "
+            "--allowedTools o --disallowedTools"
+        )
+    if motivo is None:
+        return
+    raise AutoingestaError(
+        ERROR_RUTA_REGLA,
+        f"{que} no se puede usar en las reglas de permisos del agente de Claude Code ({motivo}): {texto}. "
+        "Usa una carpeta cuya ruta no tenga esos caracteres.",
+    )
+
+
 def herramientas_agente(python: str, trabajo: Path) -> str:
     """Reglas permitidas: lectura, escritura solo en ``trabajo`` y Bash solo para la CLI."""
 
     cli = f'{python} "{SCRIPT_CLI}"'
-    escritura = _ruta_regla(trabajo) + "/**"
-    return ",".join(
-        [
-            HERRAMIENTAS_AGENTE,
-            # Claude Code aplica las reglas de ruta de archivos solo con Edit(...),
-            # que cubre todas las herramientas de edición (Write incluida).
-            f"Edit({escritura})",
-            f"Bash({cli} workflow inspect:*)",
-            f"Bash({cli} workflow apply:*)",
-        ]
-    )
+    # Claude Code aplica las reglas de ruta de archivos solo con Edit(...),
+    # que cubre todas las herramientas de edición (Write incluida).
+    escritura = f"Edit({_ruta_regla(trabajo)}/**)"
+    comprobar_regla(escritura, trabajo, "el directorio de trabajo del agente", patron=True)
+    reglas = [f"Bash({cli} workflow inspect:*)", f"Bash({cli} workflow apply:*)"]
+    for regla in reglas:
+        comprobar_regla(regla, SCRIPT_CLI, "la ruta de la CLI del plugin", patron=False)
+    return ",".join([HERRAMIENTAS_AGENTE, escritura] + reglas)
 
 
 def herramientas_prohibidas(vault: Path, raices: List[Path]) -> str:
     """Reglas denegadas: escribir en la bóveda, leer las transcripciones originales y la red."""
 
-    boveda = _ruta_regla(vault) + "/**"
-    reglas = [HERRAMIENTAS_PROHIBIDAS, f"Edit({boveda})"]
-    reglas.extend(f"Read({_ruta_regla(raiz)}/**)" for raiz in raices)
+    boveda = f"Edit({_ruta_regla(vault)}/**)"
+    comprobar_regla(boveda, vault, "la ruta de la bóveda", patron=True)
+    reglas = [HERRAMIENTAS_PROHIBIDAS, boveda]
+    for raiz in raices:
+        lectura = f"Read({_ruta_regla(raiz)}/**)"
+        comprobar_regla(lectura, raiz, "una raíz de transcripciones", patron=True)
+        reglas.append(lectura)
     return ",".join(reglas)
 
 
@@ -1943,21 +2051,25 @@ _CMD_WSL = "c/Windows/System32/cmd.exe"
 _CODIFICACIONES_CONSOLA = ("utf-8", "cp850", "cp437", "cp1252")
 
 
-def perfil_windows(
+def _variable_windows(
+    nombre: str,
     environ: Mapping[str, str],
     *,
-    montaje: Optional[str] = None,
+    montaje: str,
     ejecutar: Any = None,
-) -> Optional[Path]:
-    """Carpeta del perfil de Windows (``%USERPROFILE%``) vista desde WSL, o None.
+) -> Optional[List[str]]:
+    """Valor de una variable de entorno de Windows, en cada decodificación posible.
 
-    Usa ``cmd.exe /c echo %USERPROFILE%`` por interoperabilidad, con tiempo
-    límite; cualquier fallo devuelve None.
+    Usa ``cmd.exe /d /u /c echo %NOMBRE%`` por interoperabilidad, con tiempo
+    límite. ``/u`` pide la salida en UTF-16LE, que conserva cualquier nombre
+    (cirílico, japonés...); si no llega en UTF-16LE se prueban las páginas de
+    códigos de consola habituales. Devuelve la última línea de cada
+    decodificación válida (``%NOMBRE%`` literal si la variable no existe), o
+    None si ``cmd.exe`` no está o falla.
     """
 
     import shutil
 
-    montaje = montaje_actual(montaje)
     cmd = montaje.rstrip("/") + "/" + _CMD_WSL
     if not os.path.isfile(cmd):
         cmd = shutil.which("cmd.exe", path=environ.get("PATH")) or ""
@@ -1967,7 +2079,7 @@ def perfil_windows(
     unidad_c = montaje.rstrip("/") + "/c"
     try:
         corrida = correr(
-            [cmd, "/d", "/c", "echo", "%USERPROFILE%"],
+            [cmd, "/d", "/u", "/c", "echo", f"%{nombre}%"],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
@@ -1979,18 +2091,74 @@ def perfil_windows(
     salida = getattr(corrida, "stdout", b"") or b""
     if isinstance(salida, str):
         salida = salida.encode("utf-8")
-    for codificacion in _CODIFICACIONES_CONSOLA:
+    codificaciones = (("utf-16-le",) if b"\x00" in salida else ()) + _CODIFICACIONES_CONSOLA
+    valores: List[str] = []
+    for codificacion in codificaciones:
         try:
-            texto = salida.decode(codificacion)
+            texto = salida.decode(codificacion).lstrip("\ufeff")
         except UnicodeDecodeError:
             continue
         lineas = [linea.strip() for linea in texto.splitlines() if linea.strip()]
-        if not lineas or "%" in lineas[-1]:
+        valores.append(lineas[-1] if lineas else "")
+    return valores
+
+
+def perfil_windows(
+    environ: Mapping[str, str],
+    *,
+    montaje: Optional[str] = None,
+    ejecutar: Any = None,
+) -> Optional[Path]:
+    """Carpeta del perfil de Windows (``%USERPROFILE%``) vista desde WSL, o None.
+
+    Cualquier fallo de ``cmd.exe`` devuelve None. De las decodificaciones
+    posibles se queda con la primera cuya carpeta existe.
+    """
+
+    montaje = montaje_actual(montaje)
+    for valor in _variable_windows("USERPROFILE", environ, montaje=montaje, ejecutar=ejecutar) or []:
+        if not valor or "%" in valor:
             return None
-        linux = ruta_desde_windows(lineas[-1], environ=environ, plataforma="linux", montaje=montaje)
-        if linux != lineas[-1] and os.path.isdir(linux):
+        linux = ruta_desde_windows(valor, environ=environ, plataforma="linux", montaje=montaje)
+        if linux != valor and os.path.isdir(linux):
             return Path(linux)
     return None
+
+
+def config_claude_windows(
+    environ: Mapping[str, str],
+    *,
+    montaje: Optional[str] = None,
+    ejecutar: Any = None,
+) -> Optional[Tuple[Path, str]]:
+    """``CLAUDE_CONFIG_DIR`` de Windows: (carpeta vista desde WSL, valor de Windows), o None.
+
+    None si la variable no existe en Windows. Claude Code para Windows guarda
+    entonces sus conversaciones en ``<carpeta>\\projects`` y lee
+    ``<carpeta>\\settings.json`` en lugar de ``%USERPROFILE%\\.claude``, y el
+    intermediario no la reenvía a WSL. Lanza ``AGENT_WINDOWS_UNAVAILABLE`` si
+    no se puede consultar o si su carpeta no se ve desde WSL: sin ella, las
+    conversaciones quedarían fuera de ``transcript_roots`` sin aviso.
+    """
+
+    montaje = montaje_actual(montaje)
+    valores = _variable_windows("CLAUDE_CONFIG_DIR", environ, montaje=montaje, ejecutar=ejecutar)
+    if not valores or not valores[0]:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE",
+            "no se pudo consultar CLAUDE_CONFIG_DIR de Windows desde WSL (cmd.exe por interoperabilidad)",
+        )
+    for valor in valores:
+        if valor.upper() == "%CLAUDE_CONFIG_DIR%":
+            return None
+        linux = ruta_desde_windows(valor, environ=environ, plataforma="linux", montaje=montaje)
+        if linux != valor and os.path.isdir(linux):
+            return Path(linux), valor
+    raise AutoingestaError(
+        "AGENT_WINDOWS_UNAVAILABLE",
+        f"CLAUDE_CONFIG_DIR de Windows ({valores[0]}) no es una carpeta que se vea desde WSL: "
+        "créala o corrige la variable y repite",
+    )
 
 
 def temporal_windows(
@@ -2051,6 +2219,9 @@ def _forma_windows(ruta: "Path | str", montaje: Optional[str], separador: str = 
 # - aplica el tiempo límite en Windows y, si se agota, termina el árbol con
 #   ``taskkill /T /F`` y lo marca con AGENT_TIMEOUT y el código 124;
 # - devuelve la salida en UTF-8 y el código de salida de claude.exe.
+# Tras lanzar claude.exe, $ErrorActionPreference pasa a 'Continue': en Windows
+# PowerShell 5.1, con 'Stop', una línea de stderr de taskkill (un hijo que ya
+# había terminado) abortaría el script sin la marca ni el código 124.
 ARCHIVO_ENVOLTORIO = ".claude-obsidian-agente.json"
 CODIGO_TIEMPO_AGOTADO_WINDOWS = 124
 # Margen del tiempo límite del lado de Linux sobre el del envoltorio.
@@ -2100,6 +2271,7 @@ try {
   Escribir ('AGENT_UNAVAILABLE: ' + $_.Exception.Message + "`n")
   exit 127
 }
+$ErrorActionPreference = 'Continue'
 $proceso.StandardInput.Close()
 $out = $proceso.StandardOutput.ReadToEndAsync()
 $err = $proceso.StandardError.ReadToEndAsync()
@@ -2109,8 +2281,8 @@ if ($proceso.WaitForExit([int]$datos.timeout_ms)) {
   $codigo = $proceso.ExitCode
 } else {
   $taskkill = Join-Path ([Environment]::SystemDirectory) 'taskkill.exe'
-  & $taskkill /T /F /PID $proceso.Id 2>&1 | Out-Null
-  [void]$proceso.WaitForExit(30000)
+  try { & $taskkill /T /F /PID $proceso.Id 2>&1 | Out-Null } catch { }
+  try { [void]$proceso.WaitForExit(30000) } catch { }
   $codigo = 124
   $marca = "`nAGENT_TIMEOUT`n"
 }
@@ -2278,7 +2450,12 @@ def plan_agente(
         cli=cli_w,
     )
     distro = environ.get("WSL_DISTRO_NAME") or None
-    prohibidas = [HERRAMIENTAS_PROHIBIDAS, "PowerShell", f"Edit({regla_desde_windows(vault_w)}/**)"]
+    regla_vault = regla_desde_windows(vault_w)
+    regla_trabajo = regla_desde_windows(trabajo_w)
+    regla_plugin = regla_desde_windows(plugin_w)
+    # (regla, ruta, descripción, es Read/Edit): se comprueban antes de lanzar.
+    revisar: List[Tuple[str, str, str, bool]] = [(f"Edit({regla_vault}/**)", vault_w, "la ruta de la bóveda", True)]
+    prohibidas = [HERRAMIENTAS_PROHIBIDAS, "PowerShell", f"Edit({regla_vault}/**)"]
     for raiz_transcripciones in raices:
         reglas = reglas_raiz_windows(raiz_transcripciones, montaje=montaje, distro=distro)
         if not reglas and os.path.lexists(raiz_transcripciones):
@@ -2288,17 +2465,26 @@ def plan_agente(
                 f"no se puede escribir la regla de lectura de {raiz_transcripciones} para claude.exe "
                 "(falta WSL_DISTRO_NAME)",
             )
-        prohibidas.extend(f"Read({regla}/**)" for regla in reglas)
-    regla_trabajo = regla_desde_windows(trabajo_w)
+        for regla in reglas:
+            prohibidas.append(f"Read({regla}/**)")
+            revisar.append((f"Read({regla}/**)", regla, "una raíz de transcripciones", True))
     permitidas = [
         HERRAMIENTAS_AGENTE_WINDOWS,
         f"Read({regla_trabajo}/**)",
-        f"Read({regla_desde_windows(vault_w)}/**)",
-        f"Read({regla_desde_windows(plugin_w)}/**)",
+        f"Read({regla_vault}/**)",
+        f"Read({regla_plugin}/**)",
         f"Edit({regla_trabajo}/**)",
         f'Bash({python} "{cli_w}" workflow inspect:*)',
         f'Bash({python} "{cli_w}" workflow apply:*)',
     ]
+    revisar += [
+        (f"Edit({regla_trabajo}/**)", trabajo_w, "el directorio de trabajo del agente", True),
+        (f"Read({regla_plugin}/**)", plugin_w, "la carpeta del plugin", True),
+        (f'Bash({python} "{cli_w}" workflow inspect:*)', cli_w, "la ruta de la CLI del plugin", False),
+        (f'Bash({python} "{cli_w}" workflow apply:*)', cli_w, "la ruta de la CLI del plugin", False),
+    ]
+    for regla, ruta, que, patron in revisar:
+        comprobar_regla(regla, ruta, que, patron=patron)
     agente = config["agente"]
     ejecutable = ruta_a_windows(agente["comando"][0], montaje=montaje)
     if ejecutable is None:
@@ -2589,6 +2775,49 @@ def leer_sesion_agente(base: Path) -> Dict[str, Any]:
     return resultado
 
 
+# Parada del ejecutor por un error de configuración del agente
+# (ERRORES_DE_CONFIGURACION): la leen estado, doctor y el hook Stop, y se borra
+# en cuanto el agente vuelve a poder lanzarse.
+ARCHIVO_PARADA = "parada.json"
+ESQUEMA_PARADA = "claude-obsidian.autoingesta-parada.v1"
+
+
+def guardar_parada(base: Path, codigo: str, mensaje: str) -> None:
+    valor = {"schema": ESQUEMA_PARADA, "error": codigo, "mensaje": _recortar_linea(mensaje, 2000), "en": ahora_iso()}
+    try:
+        escribir_json_atomico(base, ARCHIVO_PARADA, valor)
+    except (AutoingestaError, OSError) as exc:
+        registrar(base, f"no se pudo guardar {ARCHIVO_PARADA}: {exc}")
+
+
+def borrar_parada(base: Path) -> None:
+    try:
+        os.unlink(base / ARCHIVO_PARADA)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        registrar(base, f"no se pudo borrar {ARCHIVO_PARADA}: {exc}")
+
+
+def leer_parada(base: Path) -> Dict[str, Any]:
+    """Parada por un error de configuración, para ``estado`` y ``doctor`` (``{}`` si no hay)."""
+
+    try:
+        bruto = leer_json(base / ARCHIVO_PARADA, 64 * 1024)
+    except Exception:
+        return {}
+    if not isinstance(bruto, dict) or bruto.get("schema") != ESQUEMA_PARADA:
+        return {}
+    if bruto.get("error") not in ERRORES_DE_CONFIGURACION:
+        return {}
+    resultado: Dict[str, Any] = {"parada": bruto["error"]}
+    if isinstance(bruto.get("mensaje"), str):
+        resultado["parada_mensaje"] = bruto["mensaje"]
+    if isinstance(bruto.get("en"), str):
+        resultado["parada_en"] = bruto["en"]
+    return resultado
+
+
 def procesar_elemento(
     raiz: Path,
     base: Path,
@@ -2644,6 +2873,9 @@ def procesar_elemento(
             windows=windows,
             powershell=powershell,
         )
+        # El agente puede lanzarse: una parada anterior por un error de
+        # configuración ya está resuelta.
+        borrar_parada(base)
         registrar(
             base,
             f"agente {identificador} operation_id {operation_id}" + (" (claude.exe de Windows)" if windows else ""),
@@ -2688,6 +2920,11 @@ def procesar_elemento(
         return REVISION
     codigo_error = _codigo_de_salida(salida, codigo)
     sin_resultado = _LINEA_RESULTADO.search(salida) is None
+    if not sin_resultado:
+        # Una línea RESULTADO la escribe el propio agente: tenía sesión. Así
+        # desaparece el aviso de sesión vencida aunque el elemento falle por
+        # otro motivo. Si auth status dice lo contrario, se corrige abajo.
+        guardar_sesion_agente(base, SESION_OK, windows=windows)
     if (codigo != 0 or sin_resultado) and codigo_error not in ("AGENT_TIMEOUT", "AGENT_UNAVAILABLE"):
         sesion, salida_auth = comprobar_sesion_agente(
             config, environ, raiz=raiz, windows=windows, temporal=temporal, powershell=powershell
@@ -2716,6 +2953,25 @@ def procesar_elemento(
     mover_elemento(base, identificador, PROCESANDO, destino, metadatos=meta)
     registrar(base, f"{destino} {identificador}: {meta['ultimo_error']} (intento {meta['intentos']})")
     return destino
+
+
+# Errores de configuración del agente: el elemento vuelve a pendiente/ sin
+# gastar un intento y se detiene el lote (fallarían todos igual).
+ERRORES_DE_CONFIGURACION = ("AGENT_COMMAND_NOT_ALLOWED", "AGENT_WINDOWS_UNAVAILABLE", "AGENT_PATH_NOT_SUPPORTED")
+
+
+def _devolver_a_pendiente(base: Path, identificador: str, codigo: str) -> bool:
+    """Devuelve a ``pendiente/`` un elemento de ``procesando/`` con ``ultimo_error`` anotado."""
+
+    try:
+        meta = leer_metadatos(base, PROCESANDO, identificador)
+        meta["ultimo_error"] = codigo
+        meta["ultimo_error_en"] = ahora_iso()
+        mover_elemento(base, identificador, PROCESANDO, PENDIENTE, metadatos=meta)
+    except Exception as exc:
+        registrar(base, f"no se pudo devolver {identificador} a pendiente: {type(exc).__name__}: {exc}")
+        return False
+    return True
 
 
 def _apartar_a_fallido(base: Path, identificador: str, codigo: str) -> bool:
@@ -2793,11 +3049,11 @@ def ejecutar(
                     if codigo == "AUTOINGESTA_CONTROL_TAMPERED":
                         estado = REVISION
                         detener = True
-                    elif codigo in ("AGENT_COMMAND_NOT_ALLOWED", "AGENT_WINDOWS_UNAVAILABLE"):
-                        try:
-                            mover_elemento(base, identificador, PROCESANDO, PENDIENTE)
-                        except Exception:
-                            pass
+                    elif codigo in ERRORES_DE_CONFIGURACION:
+                        # No cuenta como intento; queda anotado en el elemento
+                        # (estado) y en parada.json (estado, doctor y hook Stop).
+                        _devolver_a_pendiente(base, identificador, str(codigo))
+                        guardar_parada(base, str(codigo), str(exc))
                         estado = "error"
                         detener = True
                     else:
@@ -2992,13 +3248,23 @@ def activar(
     agente = dict(bruto.get("agente") or {})
     actual = list(agente.get("comando", CONFIG_POR_DEFECTO["agente"]["comando"]))
     agente_windows = None
+    config_w: Optional[Tuple[Path, str]] = None
     if windows:
         if perfil is None:
             raise AutoingestaError(
                 "AGENT_WINDOWS_UNAVAILABLE",
                 "no se pudo obtener la carpeta del perfil de Windows desde WSL (cmd.exe por interoperabilidad)",
             )
+        config_w = config_claude_windows(env, montaje=montaje, ejecutar=ejecutar)
         candidatas.append(str(perfil / ".claude" / "projects"))
+        if config_w is not None:
+            # Con CLAUDE_CONFIG_DIR, Claude Code para Windows guarda ahí las
+            # conversaciones y lee ahí settings.json.
+            candidatas.append(str(config_w[0] / "projects"))
+            mensajes.append(
+                f"Claude Code para Windows usa CLAUDE_CONFIG_DIR={config_w[1]}: sus conversaciones están en "
+                f"{config_w[1]}\\projects y las variables van en {config_w[1]}\\settings.json"
+            )
         exe = perfil / ".local" / "bin" / "claude.exe"
         if actual == CONFIG_POR_DEFECTO["agente"]["comando"]:
             if not exe.is_file():
@@ -3037,6 +3303,22 @@ def activar(
     # La configuración puede ser parcial (escrita a mano): el resultado se lee
     # de la validada, con los valores por defecto, y se guarda la de partida.
     completa = validar_config(bruto)
+    # Las rutas que irán en las reglas de permisos del agente se comprueban ya:
+    # así el problema aparece al activar y no en cada conversación. Con
+    # Claude Code para Windows, la CLI y el directorio de trabajo están dentro
+    # del perfil de Windows.
+    revisar: List[Tuple[str, Any, str, bool]] = [
+        (f"Edit({_ruta_regla(raiz)}/**)", raiz, "la ruta de la bóveda", True),
+        (f'Bash(python3 "{SCRIPT_CLI}" workflow apply:*)', SCRIPT_CLI, "la ruta de la CLI del plugin", False),
+    ]
+    revisar += [
+        (f"Read({_ruta_regla(r)}/**)", r, "una raíz de transcripciones", True)
+        for r in raices_transcripcion(completa, env)
+    ]
+    if perfil is not None:
+        revisar.append((f"Edit({_ruta_regla(perfil)}/**)", perfil, "la carpeta del perfil de Windows", True))
+    for regla, ruta, que, patron in revisar:
+        comprobar_regla(regla, ruta, que, patron=patron)
     # Solo ahora, con todo comprobado, se crea la carpeta de la autoingesta.
     base = directorio_autoingesta(raiz, crear=True)
     assert base is not None
@@ -3060,12 +3342,13 @@ def activar(
         "agente_comando": list(completa["agente"]["comando"]),
         "env_requerido": {ENV_LLAVE: "1", ENV_VAULT: str(raiz)},
         # Claude Code da 1,5 s en total a los hooks de SessionEnd y el timeout
-        # de un hook de plugin no amplía ese presupuesto.
-        "env_recomendado": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "10000"},
+        # de un hook de plugin no amplía ese presupuesto. En Windows, con WSL 2
+        # apagado, el primer hook tarda unos 7 s en arrancarlo.
+        "env_recomendado": {"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS": "20000"},
         "siguiente_paso": (
             "Añade CLAUDE_OBSIDIAN_AUTOINGESTA=1 y CLAUDE_OBSIDIAN_VAULT a la sección env de "
             "~/.claude/settings.json (con copia de seguridad), y también "
-            "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000 para que el guardado al cerrar una "
+            "CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=20000 para que el guardado al cerrar una "
             "conversación tenga tiempo; después abre una sesión nueva de Claude Code."
         ),
     }
@@ -3078,12 +3361,17 @@ def activar(
             # bóveda va en forma de Windows y el intermediario la traduce.
             resultado["env_requerido"] = {ENV_LLAVE: "1", ENV_VAULT: vault_windows}
             perfil_w = ruta_a_windows(perfil, montaje=montaje) if perfil is not None else None
-            ajustes = (perfil_w + "\\.claude\\settings.json") if perfil_w else "%USERPROFILE%\\.claude\\settings.json"
+            if config_w is not None:
+                ajustes = config_w[1].rstrip("\\/") + "\\settings.json"
+            elif perfil_w:
+                ajustes = perfil_w + "\\.claude\\settings.json"
+            else:
+                ajustes = "%USERPROFILE%\\.claude\\settings.json"
             resultado["settings_windows"] = ajustes
             resultado["siguiente_paso"] = (
                 f"Para Claude Code para Windows (pestaña Code de la app o claude.exe): añade "
                 f"CLAUDE_OBSIDIAN_AUTOINGESTA=1, CLAUDE_OBSIDIAN_VAULT={vault_windows} y "
-                f"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000 (imprescindible en Windows) a la sección env de "
+                f"CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=20000 (imprescindible en Windows) a la sección env de "
                 f"{ajustes} (con copia de seguridad), con el intermediario python3 actualizado, y abre una "
                 "sesión nueva."
             )
@@ -3139,6 +3427,7 @@ def estado(vault: "str | os.PathLike[str] | Path") -> Dict[str, Any]:
         "git": comprobar_git(raiz),
     }
     resultado.update(leer_sesion_agente(base))
+    resultado.update(leer_parada(base))
     try:
         resultado["politica_sha256"] = sha_politica(base)
     except AutoingestaError as exc:
@@ -3164,6 +3453,7 @@ def resumen_doctor(vault: "str | os.PathLike[str] | Path") -> Optional[Dict[str,
         "revision": len(listar_elementos(base, REVISION)),
     }
     resumen.update(leer_sesion_agente(base))
+    resumen.update(leer_parada(base))
     return resumen
 
 

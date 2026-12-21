@@ -365,12 +365,14 @@ def _count_spool_items(directory: Path) -> int:
 
 
 def _autoingesta_warnings(root: Path, meta: Path) -> list[str]:
-    """Avisa cuando la autoingesta activada se detuvo porque el agente no tiene sesión.
+    """Avisa cuando la autoingesta activada está detenida.
 
-    El ejecutor deja ese estado en ``sesion_agente.json``. Sin este aviso, las
-    conversaciones se acumulan en silencio hasta que alguien ejecuta
-    ``doctor``. Solo lee archivos acotados del spool y calla ante cualquier
-    error: ``autoingesta estado`` da el diagnóstico completo.
+    Hay dos causas: un error de configuración del agente (``parada.json``, por
+    ejemplo una ruta que no cabe en sus reglas de permisos) o un agente sin
+    sesión (``sesion_agente.json``). Sin este aviso, las conversaciones se
+    acumulan en silencio hasta que alguien ejecuta ``doctor``. Solo lee
+    archivos acotados del spool y calla ante cualquier error:
+    ``autoingesta estado`` da el diagnóstico completo.
     """
 
     base = meta / "autoingesta"
@@ -383,17 +385,27 @@ def _autoingesta_warnings(root: Path, meta: Path) -> list[str]:
         config = autoingesta.cargar_config(root)
         if not config or config.get("enabled") is not True:
             return []
+        parada = autoingesta.leer_parada(base)
         sesion = autoingesta.leer_sesion_agente(base)
     except Exception:
         return []
-    if sesion.get("sesion_agente") != autoingesta.SESION_SIN:
+    if not parada and sesion.get("sesion_agente") != autoingesta.SESION_SIN:
         return []
     pending = _count_spool_items(base / autoingesta.PENDIENTE)
     failed = _count_spool_items(base / autoingesta.FALLIDO)
     queue = f"{pending} conversaciones en pendiente/"
     if failed:
         queue += f" y {failed} en fallido/"
-    message = str(sesion.get("sesion_agente_mensaje") or autoingesta.MENSAJE_SIN_SESION)
+    if parada:
+        # El error de configuración impide lanzar el agente: va antes que la
+        # sesión. Sin su mensaje, que puede llevar rutas o el comando:
+        # ``autoingesta estado`` da el detalle.
+        message = (
+            f"El agente no puede lanzarse por un error de configuración ({parada['parada']}): "
+            "revisa `claude-obsidian autoingesta estado`"
+        )
+    else:
+        message = str(sesion.get("sesion_agente_mensaje") or autoingesta.MENSAJE_SIN_SESION)
     warning = f"autoingesta detenida ({queue}). {message.rstrip('.')}"
     if failed:
         warning += (

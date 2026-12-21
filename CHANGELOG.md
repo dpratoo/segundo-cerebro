@@ -44,9 +44,12 @@ detalle de la implementación de las versiones anteriores.
 - Autoingesta con Claude Code para Windows nativo (pestaña Code de la app o
   `claude.exe`) a través del intermediario `python3` hacia WSL: el núcleo
   traduce las rutas de Windows del hook (`transcript_path`, `cwd`) y del
-  `content_file` de los paquetes, y también `transcript_roots`,
-  `CLAUDE_CONFIG_DIR` y `proyectos_excluidos` escritos en forma de Windows
-  (con `~` como el perfil de Windows y sin distinguir mayúsculas).
+  `content_file` de los paquetes, y también `transcript_roots` y
+  `proyectos_excluidos` escritos en forma de Windows (en `proyectos_excluidos`,
+  con `~` como el perfil de Windows y sin distinguir mayúsculas, también en
+  proyectos fuera del perfil). Una sesión abierta en una carpeta que Ubuntu no
+  ve (una carpeta de red, otra distribución) no se captura, porque no se puede
+  comprobar `.segundo-cerebro-ignorar`.
   `autoingesta activar --windows` (explícito, porque dentro de WSL también
   corre Claude Code de Linux) añade `<perfil de Windows>/.claude/projects` a
   `transcript_roots`, usa `claude.exe` como agente y falla sin escribir nada
@@ -69,9 +72,10 @@ detalle de la implementación de las versiones anteriores.
   `CLAUDE_OBSIDIAN_AUTOINGESTA` y `CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR`; hay
   que recompilarlo si ya estaba instalado; `instalar-puente.ps1` solo
   reemplaza el programa si la compilación termina bien. La instalación guiada sube
-  `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` a 10 s (Claude Code da 1,5 s a los
-  hooks de `SessionEnd` y el `timeout` de un hook de plugin no lo amplía), y
-  una sesión cuyo directorio es el de trabajo del ejecutor nunca se captura.
+  `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` a 20 s (Claude Code da 1,5 s a los
+  hooks de `SessionEnd` y el `timeout` de un hook de plugin no lo amplía; con
+  WSL 2 apagado, el primer hook tarda unos 7 s en arrancarlo), y una sesión
+  cuyo directorio es el de trabajo del ejecutor nunca se captura.
 - Autoingesta: el hook `Stop` avisa con un `systemMessage`
   (`CLAUDE_OBSIDIAN_STATUS: autoingesta detenida (…)`) mientras el ejecutor
   tenga anotado que el `claude` de la terminal no tiene sesión. El aviso cuenta
@@ -125,13 +129,87 @@ detalle de la implementación de las versiones anteriores.
     principio y el final, que es donde está la línea `RESULTADO:`;
   - un `timeout_segundos` enorme ya no desborda la espera del envoltorio;
   - `autoingesta activar` no escribe nada si la configuración resultante no es
-    válida.
+    válida;
+  - las exclusiones de proyecto en forma de Windows y sin distinguir
+    mayúsculas solo funcionaban en el hook si el `cwd` estaba dentro del perfil
+    (`C:\Users\<usuario>`): el hook traducía el `cwd` antes de que la captura
+    reconociera la sesión de Windows, así que un proyecto excluido en `D:\` o
+    en `C:\dev` se capturaba igual. Pasaba lo mismo en las recapturas y con el
+    `cwd` que se toma de la transcripción cuando el hook no lo envía, que
+    además dejaba la ruta completa en el campo `proyecto`;
+  - la captura manual (`autoingesta capturar`) recibe del intermediario las
+    rutas ya traducidas y no reconocía la sesión de Windows; ahora también la
+    reconoce por la transcripción, que está en un disco de Windows;
+  - una sesión abierta en una carpeta sin equivalente en WSL (`\\servidor\...`,
+    otra distribución o una unidad sin montar, también ya traducida a
+    `/mnt/<unidad>/...` por el intermediario) se capturaba sin poder comprobar
+    las exclusiones; ahora no se captura y queda anotado en `ejecutor.log`;
+  - el envoltorio de PowerShell ya no aborta si `taskkill` escribe en stderr al
+    terminar el árbol de un `claude.exe` sin tiempo (con
+    `$ErrorActionPreference = 'Stop'`, Windows PowerShell 5.1 lo convertía en
+    un error terminante): conserva la marca `AGENT_TIMEOUT` y el código 124;
+  - el perfil de Windows se pide con `cmd.exe /u` (UTF-16LE), de modo que
+    también se obtiene con nombres en cirílico, japonés u otras páginas de
+    códigos.
+- Autoingesta: con `CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR=1`, la CLI exige
+  `--policy` en `workflow inspect` y `workflow apply`, rechaza
+  `--approved-plan-sha256` en cualquier comando (`AUTOINGESTA_POLICY_REQUIRED`)
+  y solo acepta la bóveda de `CLAUDE_OBSIDIAN_VAULT`
+  (`AUTOINGESTA_VAULT_MISMATCH`). Las reglas Bash del agente admiten esos dos
+  comandos por prefijo, así que el agente podía pedir el hash a
+  `workflow inspect` y aprobar su propio plan sin pasar por la política (ni por
+  `CONTENT_FILE_NOT_ALLOWED`). La guarda falla cerrado si falta
+  `CLAUDE_OBSIDIAN_VAULT`, trata `--vault ""` como cualquier otra ruta, hace
+  que la CLI use exactamente la bóveda comparada y también se activa en el
+  directorio de trabajo del agente, por si un intermediario de Windows
+  anterior no reenvía la marca.
+- Autoingesta: una línea `RESULTADO:` del agente deja anotado que su sesión es
+  válida. Antes, si el agente terminaba con código 0 y un error, el aviso de
+  sesión vencida del hook `Stop` seguía apareciendo después de
+  `claude auth login`.
+- Autoingesta: los errores de configuración del agente
+  (`AGENT_COMMAND_NOT_ALLOWED`, `AGENT_WINDOWS_UNAVAILABLE` y el nuevo
+  `AGENT_PATH_NOT_SUPPORTED`) devuelven el elemento a `pendiente/` con
+  `ultimo_error` anotado y dejan la parada en `parada.json`, que muestran
+  `autoingesta estado`, el resumen de `doctor` y un aviso del hook `Stop`; se
+  borra sola cuando el agente vuelve a poder lanzarse. Antes solo quedaba una
+  línea en `ejecutor.log`.
+- Autoingesta: `autoingesta activar` y el ejecutor rechazan con
+  `AGENT_PATH_NOT_SUPPORTED` una ruta que no cabe intacta en las reglas de
+  permisos del agente. La CLI de Claude Code separa `--allowedTools` y
+  `--disallowedTools` en las comas y los espacios fuera de paréntesis y da el
+  paréntesis por cerrado en el primer `)`, así que un `)` de la ruta seguido,
+  más adelante, de un espacio o de una coma (por ejemplo, un perfil de Windows
+  `Ana (Trabajo)` en la regla de la CLI del plugin) partía la regla; en las
+  reglas de archivos, `[ ] * ?` son comodines, `\` se lee como `/` y un
+  espacio al final de la ruta se descarta. También afecta a las instalaciones
+  de macOS y Linux ya activadas con una de esas rutas: el ejecutor se detiene
+  con este error en lugar de lanzar un agente con reglas que no protegen lo
+  que deben.
+- Autoingesta: `autoingesta activar --windows` no tenía en cuenta
+  `CLAUDE_CONFIG_DIR` de Windows, que el intermediario no reenvía a WSL. Con
+  esa variable, Claude Code para Windows guarda las conversaciones en
+  `<CLAUDE_CONFIG_DIR>\projects` (fuera de `transcript_roots`, así que no se
+  capturaban) y lee `<CLAUDE_CONFIG_DIR>\settings.json`. Ahora `activar` la
+  pregunta a Windows, añade esa raíz y devuelve ese archivo en
+  `settings_windows`; falla con `AGENT_WINDOWS_UNAVAILABLE` si no puede
+  preguntarla o si su carpeta no se ve desde WSL.
 - `autoingesta activar` fallaba con `KeyError` cuando ya había un `config.json`
   parcial escrito a mano (por ejemplo, solo `schema` y `agente`): leía
   `ejecutar_automaticamente` de la configuración sin los valores por defecto.
   Lo encontró la prueba E2E de Windows.
 - `instalar-puente.ps1` (anexo F de la guía) hacía su comprobación final de
   `python3` con la distribución `Ubuntu` aunque se le pasara otra con `-Distro`.
+- El intermediario `python3` (anexo F de la guía) traducía
+  `\\wsl.localhost\<otra distribución>\x` a `/x` de su propia distribución,
+  que es otra carpeta; ahora solo traduce las rutas de su distribución y deja
+  las demás tal cual.
+- Guía de instalación: con una distribución que no se llama `Ubuntu`, los
+  comandos con `PY` de la misma sesión del agente no veían
+  `SEGUNDO_CEREBRO_WSL_DISTRO` (el instalador la guarda para los programas que
+  se abren después) y usaban `Ubuntu`. La guía indica ahora ponerla delante de
+  cada comando hasta el final de la instalación, también en la comprobación
+  del intermediario del paso 6B.
 
 ## [3.0.1] - 2026-10-21
 

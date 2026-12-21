@@ -494,10 +494,16 @@ function New-Escenario {
     $comando = @(Valor $activar 'agente_comando')
     $requerido = Valor $activar 'env_requerido'
     $raices = @(Valor $activar 'transcript_roots')
-    Comprobar ((Valor $activar 'windows') -eq $true) 'activar detecta Claude Code para Windows ("windows": true)'
+    Comprobar ((Valor $activar 'windows') -eq $true) 'activar --windows responde en modo Windows ("windows": true)'
     Comprobar ((Valor $activar 'enabled') -eq $true) 'activar enciende la autoingesta'
+    # Con el falso, agente.comando viene del config.json previo y activar solo
+    # lo conserva; sin él, activar lo detecta en <perfil>\.local\bin.
+    $origenComando = if ($esc.Falso) { 'se conserva el del config.json previo' } else { 'detectado en el perfil de Windows' }
     Comprobar ($comando.Count -eq 2 -and $comando[0] -eq (ConvertTo-RutaWsl $Agente) -and $comando[1] -eq '-p') `
-        "agente.comando: $($comando -join ' ')"
+        "agente.comando $origenComando ($($comando -join ' '))"
+    $ajustes = Join-Path $env:USERPROFILE '.claude\settings.json'
+    Comprobar ((Valor $activar 'settings_windows') -eq $ajustes) `
+        "settings_windows sale del perfil de Windows que obtuvo activar ($(Valor $activar 'settings_windows'))"
     Comprobar ((Valor $requerido 'CLAUDE_OBSIDIAN_VAULT') -eq $Boveda) `
         "env_requerido con la bóveda en forma de Windows ($(Valor $requerido 'CLAUDE_OBSIDIAN_VAULT'))"
     Comprobar ($raices -contains (ConvertTo-RutaWsl (Join-Path $env:USERPROFILE '.claude\projects'))) `
@@ -590,9 +596,15 @@ function Test-Hook($Resultado, [string]$Que = 'hook SessionEnd', [switch]$Frio) 
     Comprobar (-not $Resultado.TuberiasAbiertas) `
         "$Que no deja abiertas sus tuberías (Claude Code no se queda esperando al ejecutor)"
     $sufijo = if ($Frio) { ' con WSL apagado' } else { '' }
-    if ($Resultado.Ms -ge 9000) {
-        $mensaje = "$Que tardó $($Resultado.Ms) ms$sufijo; Claude Code le da 10 s (CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS)"
-        if ($Frio) { Avisar $mensaje } else { Comprobar $false $mensaje }
+    # La guía sube CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS a 20 s. Con WSL 2
+    # apagado, el primer hook tarda unos 7 s; con WSL encendido, menos de 1,5 s.
+    # Con WSL ya encendido, 9 s o más es una regresión aunque quepa en los 20 s.
+    if ($Resultado.Ms -ge 20000) {
+        Comprobar $false "$Que tardó $($Resultado.Ms) ms$sufijo; Claude Code le da 20 s (CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS)"
+    } elseif ((-not $Frio) -and $Resultado.Ms -ge 9000) {
+        Comprobar $false "$Que tardó $($Resultado.Ms) ms con WSL ya encendido"
+    } elseif ($Resultado.Ms -ge 15000) {
+        Avisar "$Que tardó $($Resultado.Ms) ms$sufijo, cerca de los 20 s que le da Claude Code"
     } elseif ($Resultado.Ms -ge 3000) {
         Avisar "$Que tardó $($Resultado.Ms) ms$sufijo"
     }
@@ -898,8 +910,12 @@ function Invoke-InstalarPuente {
     $resuelto = Resolve-Python3App
     Comprobar ($resuelto -eq $PUENTE) "las apps resuelven python3 al intermediario ($resuelto)"
     $codigo = 'import os, sys; print(sys.version_info >= (3, 11)); print(os.getcwd()); print(sys.argv[1]); ' +
-        'print(os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR")); print(sys.stdin.read().strip())'
-    $r = Invoke-Puente -Argumentos @('-c', $codigo, 'C:\Windows\Temp') -Entrada "ñandú`n" `
+        'print(os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR")); print(sys.stdin.read().strip()); ' +
+        'print(sys.argv[2]); print(sys.argv[3])'
+    # Una ruta UNC de otra distribución es otra carpeta: no se traduce.
+    $propia = "\\wsl.localhost\$DISTRO\tmp"
+    $ajena = '\\wsl.localhost\OtraDistro\srv'
+    $r = Invoke-Puente -Argumentos @('-c', $codigo, 'C:\Windows\Temp', $propia, $ajena) -Entrada "ñandú`n" `
         -Entorno @{ CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR = '1' }
     $lineas = @($r.Salida -split "`n" | ForEach-Object { $_.TrimEnd("`r") })
     Write-Host "  intermediario ($($r.Ms) ms): $($lineas -join ' | ')"
@@ -909,6 +925,8 @@ function Invoke-InstalarPuente {
     Comprobar ($lineas[2] -eq '/mnt/c/Windows/Temp') "traduce las rutas C:\ de los argumentos ($($lineas[2]))"
     Comprobar ($lineas[3] -eq '1') 'pasa CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR a Linux'
     Comprobar ($lineas[4] -eq 'ñandú') "pasa la entrada estándar en UTF-8 ($($lineas[4]))"
+    Comprobar ($lineas[5] -eq '/tmp') "traduce las rutas \\wsl.localhost de su distribución ($($lineas[5]))"
+    Comprobar ($lineas[6] -eq $ajena) "deja tal cual las rutas \\wsl.localhost de otra distribución ($($lineas[6]))"
     $r = Invoke-Puente -Argumentos @('-c', 'import sys; sys.exit(7)')
     Comprobar ($r.Codigo -eq 7) "devuelve el código de salida de Python ($($r.Codigo))"
 }
@@ -1095,7 +1113,7 @@ function Invoke-InstalarClaude {
     $valores = Valor (Read-Json $settings) 'env'
     Comprobar ((Valor $valores 'CLAUDE_OBSIDIAN_AUTOINGESTA') -eq '1') 'settings.json: CLAUDE_OBSIDIAN_AUTOINGESTA=1'
     Comprobar ((Valor $valores 'CLAUDE_OBSIDIAN_VAULT') -eq $boveda) "settings.json: CLAUDE_OBSIDIAN_VAULT en forma de Windows ($(Valor $valores 'CLAUDE_OBSIDIAN_VAULT'))"
-    Comprobar ((Valor $valores 'CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS') -eq '10000') 'settings.json: CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=10000'
+    Comprobar ((Valor $valores 'CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS') -eq '20000') 'settings.json: CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS=20000'
     Comprobar ((Valor $valores 'DISABLE_AUTOUPDATER') -eq '1') 'settings.json conserva lo que ya tenía'
     $copias = @(Get-ChildItem -LiteralPath (Split-Path -Parent $settings) -Filter 'settings.json.antes-autoingesta-*')
     Comprobar ($copias.Count -eq 1) "hace una copia de seguridad de settings.json ($($copias.Count))"

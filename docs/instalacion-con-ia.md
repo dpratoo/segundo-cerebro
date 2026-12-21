@@ -491,6 +491,12 @@ Si no se cumple, detente y explícamelo.
      `/c/Users/<usuario>/AppData/Local/Programs/segundo-cerebro-puente/python3.exe`).
      Tu herramienta de comandos puede no ver aún el PATH nuevo: usa `PY` con
      la ruta completa hasta el final de esta instalación.
+   - Por la misma razón, si `DISTRO` no es `Ubuntu`, tu herramienta tampoco ve
+     aún `SEGUNDO_CEREBRO_WSL_DISTRO`, que el script guardó en mi usuario, y
+     `PY` usaría la distribución `Ubuntu`. Hasta el final de esta instalación,
+     pon delante de cada comando que use `PY`
+     `SEGUNDO_CEREBRO_WSL_DISTRO=<DISTRO>` en Git Bash, o
+     `$env:SEGUNDO_CEREBRO_WSL_DISTRO = '<DISTRO>';` en PowerShell.
    - El intermediario traduce toda ruta de Windows que recibe. Por eso no lo
      uses para `registrar-obsidian.py` (paso 6.2), que necesita la ruta de
      Windows sin traducir.
@@ -1010,7 +1016,7 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
      conversación", o pedirte que excluyas un proyecto.
    - Qué harás con este "sí": activar el guardado en la bóveda y agregar dos
      variables en la configuración de Claude Code
-     (`~/.claude/settings.json`), además de darle a Claude Code 10 segundos
+     (`~/.claude/settings.json`), además de darle a Claude Code 20 segundos
      (en lugar de 1,5) para guardar al cerrar una conversación, con una copia
      de seguridad antes.
    - Que una de esas variables, `CLAUDE_OBSIDIAN_VAULT`, convierte esta bóveda
@@ -1028,7 +1034,9 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
    - **Intermediario actualizado.** El intermediario debe pasar las variables
      de la autoingesta a Ubuntu. Compruébalo con el propio programa (no con su
      archivo `.cs`, que puede ser más nuevo que el programa si una
-     recompilación falló), en PowerShell:
+     recompilación falló), en PowerShell (si `DISTRO` no es `Ubuntu`, agrega
+     antes la línea `$env:SEGUNDO_CEREBRO_WSL_DISTRO = '<DISTRO>'`, como en el
+     punto 2B.6):
      ```powershell
      $env:CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR = '1'
      & (Join-Path $env:LOCALAPPDATA 'Programs\segundo-cerebro-puente\python3.exe') -c "import os; print(os.environ.get('CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR'))"
@@ -1079,7 +1087,11 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
    Con Claude Code para Windows (rama 2B), añade `--windows` antes de
    `--vault`; nunca en las demás ramas (dentro de WSL con Claude Code de
    Linux, rama 2C, va sin `--windows`).
-   Correcto si muestra `"enabled": true`. No vuelvas a crear ni editar
+   Correcto si muestra `"enabled": true`. Si termina con
+   `AGENT_PATH_NOT_SUPPORTED`, no escribió nada: una ruta (la de la bóveda, la
+   del plugin, una raíz de conversaciones o, con `--windows`, mi perfil de
+   Windows) tiene caracteres que las reglas de permisos del agente no admiten,
+   y el mensaje dice cuál. Aplica la regla 11. No vuelvas a crear ni editar
    `politica.json` si ya existía. Mira también el campo `git` de la salida:
    `activar` añade `.raw/conversaciones/` a `.git/info/exclude` cuando la
    bóveda ya es un repositorio y su `.gitignore` no la incluía.
@@ -1098,7 +1110,9 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
    **Con Claude Code para Windows**, la salida incluye además `"wsl": true` y
    `"windows": true`, y debe mostrar:
    - en `transcript_roots`, `/mnt/c/Users/<usuario>/.claude/projects` (donde
-     Claude Code para Windows guarda las conversaciones);
+     Claude Code para Windows guarda las conversaciones) y, si Windows tiene
+     la variable `CLAUDE_CONFIG_DIR`, también su carpeta `projects` (`mensajes`
+     lo dice);
    - en `agente_comando`,
      `["/mnt/c/Users/<usuario>/.local/bin/claude.exe", "-p"]`. Si muestra otra
      cosa porque `config.json` ya existía con otro agente (`mensajes` lo
@@ -1106,10 +1120,12 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
      valor, con `"-p"`, en `"<BOVEDA>\.vault-meta\autoingesta\config.json"`;
    - `env_requerido` con `CLAUDE_OBSIDIAN_VAULT` en forma de Windows
      (`C:\Users\<usuario>\...`) y `settings_windows` con la ruta del
-     `settings.json` de Windows. Usa esos dos valores en el punto 4.
+     `settings.json` de Windows (con `CLAUDE_CONFIG_DIR`, el de esa carpeta).
+     Usa esos dos valores en el punto 4.
    Si termina con `AGENT_WINDOWS_UNAVAILABLE`, no escribió nada: el mensaje
-   dice qué falta (la bóveda no está en `C:\`, no se pudo preguntar el perfil
-   a Windows o no existe `claude.exe`). Aplica la regla 11.
+   dice qué falta (la bóveda no está en un disco de Windows, no se pudo
+   preguntar el perfil o `CLAUDE_CONFIG_DIR` a Windows, esa carpeta no se ve
+   desde Ubuntu o no existe `claude.exe`). Aplica la regla 11.
 4. **Activar en Claude Code.** Crea en `INST` el archivo
    `activar-autoingesta-env.py` del anexo D y ejecútalo con la ruta del
    archivo de configuración y `BOVEDA`:
@@ -1124,14 +1140,15 @@ extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
      Windows (el intermediario la traduciría). El archivo es `settings_windows`
      del punto 3 en forma WSL y la bóveda es `CLAUDE_OBSIDIAN_VAULT` de
      `env_requerido`:
-     `wsl -d <DISTRO> --exec python3 '<INST en forma WSL>/activar-autoingesta-env.py' '/mnt/c/Users/<usuario>/.claude/settings.json' '<BOVEDA en forma de Windows>'`
+     `wsl -d <DISTRO> --exec python3 '<INST en forma WSL>/activar-autoingesta-env.py' '<settings_windows en forma WSL, normalmente /mnt/c/Users/<usuario>/.claude/settings.json>' '<BOVEDA en forma de Windows>'`
      (en Git Bash, con `MSYS_NO_PATHCONV=1` delante; regla 14).
    Hace una copia con la fecha y la hora
    (`settings.json.antes-autoingesta-<AAAAMMDD-HHMMSS>`), agrega
    `CLAUDE_OBSIDIAN_AUTOINGESTA=1` y `CLAUDE_OBSIDIAN_VAULT` a la sección
-   `env`, sube `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` a `10000` (Claude Code
+   `env`, sube `CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS` a `20000` (Claude Code
    solo da 1,5 s a los hooks al cerrar una conversación, y en Windows el
-   intermediario necesita más) sin quitar nada, y me dice dónde quedó la
+   intermediario necesita más: con WSL 2 apagado, el primer hook tarda unos
+   7 s) sin quitar nada, y me dice dónde quedó la
    copia. Si responde `ERROR`,
    no edites el archivo a mano: explícamelo (regla 11).
 5. **Comprueba `claude` y Python.** El guardado corre en segundo plano y
@@ -2339,7 +2356,7 @@ print("OK", clave, ruta)
 
 **`activar-autoingesta-env.py`** (todos los sistemas; en Windows nativo se ejecuta
 con el Python de Ubuntu, paso 6B.4): agrega las dos variables de la
-autoingesta a la sección `env` de la configuración de Claude Code y sube a 10
+autoingesta a la sección `env` de la configuración de Claude Code y sube a 20
 segundos el tiempo que Claude Code da a los hooks al cerrar una conversación
 (`CLAUDE_CODE_SESSIONEND_HOOKS_TIMEOUT_MS`; por defecto es 1,5 s y el
 `timeout` de un hook de plugin no lo amplía). Lo hace con copia de seguridad y
@@ -2378,8 +2395,8 @@ try:
     presupuesto = int(str(entorno.get(PRESUPUESTO)))
 except ValueError:
     presupuesto = 0
-if presupuesto < 10000:
-    cambios[PRESUPUESTO] = "10000"
+if presupuesto < 20000:
+    cambios[PRESUPUESTO] = "20000"
 if not cambios:
     print("OK: ya estaba activado")
     sys.exit(0)
@@ -2533,9 +2550,11 @@ agente de Windows ──> <PUENTE>\python3.exe  (traduce rutas, carpeta actual y
 
 Qué hace:
 - Traduce solo los argumentos que son rutas de Windows reales (`C:\...`,
-  `C:/...`, `\\wsl.localhost\<distro>\...`, `/c/carpeta/...` si existe en
-  Windows y el valor de `--opcion=RUTA`) a su forma de Ubuntu, igual que
-  `wslpath -u`. El resto pasa tal cual. Funciona con espacios, tildes y `ñ`.
+  `C:/...`, `\\wsl.localhost\<distro>\...` de su propia distribución,
+  `/c/carpeta/...` si existe en Windows y el valor de `--opcion=RUTA`) a su
+  forma de Ubuntu, igual que `wslpath -u`. El resto pasa tal cual (también una
+  ruta de otra distribución, que es otra carpeta). Funciona con espacios,
+  tildes y `ñ`.
 - Traduce la carpeta actual y las variables de ruta que lee el núcleo
   (`CLAUDE_OBSIDIAN_VAULT`, `CLAUDE_PLUGIN_ROOT`, `CLAUDE_PLUGIN_DATA`,
   `CLAUDE_PROJECT_DIR`, `WIKI_LOCK_VAULT`,
@@ -2579,6 +2598,8 @@ using System.Threading;
 
 static class PuentePython3
 {
+    static string Distro = "Ubuntu";
+
     // Variables que se pasan a Linux (las que lee el nucleo). Las de ruta se
     // traducen aqui mismo. ANTHROPIC_API_KEY no se reenvia a proposito.
     static readonly string[] VariablesRuta = {
@@ -2596,6 +2617,7 @@ static class PuentePython3
     {
         string distro = Environment.GetEnvironmentVariable("SEGUNDO_CEREBRO_WSL_DISTRO");
         if (string.IsNullOrEmpty(distro)) distro = "Ubuntu";
+        Distro = distro;
         string pythonLinux = Environment.GetEnvironmentVariable("SEGUNDO_CEREBRO_WSL_PYTHON");
         if (string.IsNullOrEmpty(pythonLinux)) pythonLinux = "/usr/bin/python3";
 
@@ -2653,7 +2675,11 @@ static class PuentePython3
         }
         m = Unc.Match(s);
         if (m.Success)
+        {
+            // Solo la distribucion de destino: la misma ruta en otra distribucion es otra carpeta.
+            if (!string.Equals(m.Groups[1].Value, Distro, StringComparison.OrdinalIgnoreCase)) return null;
             return "/" + (m.Groups[2].Success ? m.Groups[2].Value.Replace('\\', '/') : "");
+        }
         // Forma de Git Bash (/c/Users/...): solo si la unidad y su primera carpeta existen en Windows.
         m = Msys.Match(s);
         if (m.Success)
