@@ -276,7 +276,10 @@ python3 "$CORE" workflow apply /path/to/ingest-bundle.json --vault /path/to/vaul
 `workflow inspect --policy` añade `policy_decision` sin escribir nada; corrige
 el paquete hasta que el flujo esté completo y `policy_decision.permitido` sea
 verdadero. Si `workflow apply --policy` sale con `POLICY_REJECTED`, no intentes
-eludir la política: el ejecutor deja el elemento para revisión humana. Termina
+eludir la política: el ejecutor deja el elemento para revisión humana. Bajo el
+ejecutor, la CLI rechaza `--approved-plan-sha256` y `workflow inspect` o
+`workflow apply` sin `--policy` (`AUTOINGESTA_POLICY_REQUIRED`), y solo acepta
+la bóveda del prompt. Termina
 siempre con una última línea exacta:
 
 ```text

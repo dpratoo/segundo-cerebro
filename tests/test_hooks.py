@@ -303,6 +303,75 @@ def test_stop_status_is_bounded_and_emitted_as_supported_json() -> None:
         assert payload == {"systemMessage": status}
 
 
+def autoingesta_vault(
+    base: Path,
+    *,
+    session: str | None,
+    enabled: bool = True,
+    windows: bool = False,
+    pending: int = 0,
+    failed: int = 0,
+) -> Path:
+    from claude_obsidian import autoingesta
+
+    vault = make_vault(base / "vault", "safe\n")
+    spool = vault / ".vault-meta/autoingesta"
+    spool.mkdir(parents=True, mode=0o700)
+    config = dict(autoingesta.config_por_defecto(), enabled=enabled)
+    (spool / "config.json").write_text(json.dumps(config), encoding="utf-8")
+    for state, count in (("pendiente", pending), ("fallido", failed)):
+        (spool / state).mkdir(mode=0o700)
+        for index in range(count):
+            (spool / state / f"{index:024x}.json").write_text("{}", encoding="utf-8")
+            (spool / state / f"{index:024x}.md").write_text("x\n", encoding="utf-8")
+    if session is not None:
+        autoingesta.guardar_sesion_agente(spool, session, windows=windows)
+    return vault
+
+
+def test_stop_status_warns_when_autoingesta_agent_has_no_session() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        vault = autoingesta_vault(base, session="sin_sesion", pending=2, failed=1)
+        status = stop_status(start=vault, environ={}, plugin_root=base / "plugin")
+        assert status.startswith("CLAUDE_OBSIDIAN_STATUS: autoingesta detenida "), status
+        assert "(2 conversaciones en pendiente/ y 1 en fallido/)" in status, status
+        assert "claude auth login" in status and "aparte del de la app" in status, status
+        assert "`claude-obsidian autoingesta reintentar`" in status, status
+        assert "PowerShell" not in status and "transaction recover" not in status, status
+        assert len(status.encode("utf-8")) <= MAX_STATUS_BYTES
+        stream = io.StringIO()
+        emit_stop_status(stream=stream, start=vault, environ={}, plugin_root=base / "plugin")
+        assert json.loads(stream.getvalue()) == {"systemMessage": status}
+
+
+def test_stop_status_autoingesta_warning_names_powershell_on_windows() -> None:
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        vault = autoingesta_vault(base, session="sin_sesion", windows=True, pending=1)
+        status = stop_status(start=vault, environ={}, plugin_root=base / "plugin")
+        assert "(1 conversaciones en pendiente/)" in status, status
+        assert "PowerShell" in status and "reintentar" not in status, status
+
+
+def test_stop_status_is_silent_when_autoingesta_is_healthy_or_disabled() -> None:
+    cases = (
+        {"session": "ok", "pending": 3},
+        {"session": None, "pending": 3},
+        {"session": "sin_sesion", "enabled": False, "pending": 3},
+    )
+    for case in cases:
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            vault = autoingesta_vault(base, **case)
+            assert stop_status(start=vault, environ={}, plugin_root=base / "plugin") == "", case
+    with tempfile.TemporaryDirectory() as td:
+        base = Path(td)
+        vault = autoingesta_vault(base, session="sin_sesion", pending=1)
+        (vault / ".vault-meta/autoingesta/config.json").write_text("{", encoding="utf-8")
+        assert stop_status(start=vault, environ={}, plugin_root=base / "plugin") == ""
+
+
 def test_stop_status_reads_journals_at_transaction_bound() -> None:
     for state in ("complete", "applying"):
         with tempfile.TemporaryDirectory() as td:
@@ -483,6 +552,9 @@ def main() -> None:
     test_context_rejects_symlinked_hot_cache_and_parent()
     test_context_parent_swap_reads_only_from_pinned_directory()
     test_stop_status_is_bounded_and_emitted_as_supported_json()
+    test_stop_status_warns_when_autoingesta_agent_has_no_session()
+    test_stop_status_autoingesta_warning_names_powershell_on_windows()
+    test_stop_status_is_silent_when_autoingesta_is_healthy_or_disabled()
     test_stop_status_reads_journals_at_transaction_bound()
     test_stop_status_rejects_journals_above_transaction_bound()
     test_stop_status_unreadable_journal_warning_does_not_recommend_recover()

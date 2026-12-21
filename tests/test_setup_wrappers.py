@@ -16,6 +16,26 @@ MODE = ROOT / "scripts/setup-mode.sh"
 DRAGONSCALE = ROOT / "scripts/setup-dragonscale.sh"
 SETUP_VAULT = ROOT / "scripts/setup-vault.sh"
 
+# These wrappers find the temporary vault from cwd. CLAUDE_OBSIDIAN_VAULT takes
+# precedence over cwd, and autoingesta installs it globally, so an inherited
+# value would point every apply below at the user's real vault.
+USER_VAULT_VARIABLES = (
+    "CLAUDE_OBSIDIAN_VAULT",
+    "CLAUDE_OBSIDIAN_AUTOINGESTA",
+    "CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR",
+    "CLAUDE_OBSIDIAN_SESSION_CONTEXT",
+    "CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT",
+    "WIKI_LOCK_VAULT",
+)
+
+
+def hermetic_environment() -> dict[str, str]:
+    return {
+        name: value
+        for name, value in os.environ.items()
+        if name not in USER_VAULT_VARIABLES
+    }
+
 
 class SetupWrapperTests(unittest.TestCase):
     def vault(self, parent: Path) -> Path:
@@ -31,6 +51,7 @@ class SetupWrapperTests(unittest.TestCase):
         return subprocess.run(
             ["bash", str(script), *arguments],
             cwd=vault,
+            env=hermetic_environment(),
             text=True,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
@@ -48,7 +69,7 @@ class SetupWrapperTests(unittest.TestCase):
             encoding="utf-8",
         )
         fake_python.chmod(0o755)
-        environment = os.environ.copy()
+        environment = hermetic_environment()
         environment["PATH"] = f"{fake_bin}{os.pathsep}{environment.get('PATH', '')}"
         return subprocess.run(
             ["bash", str(SETUP_VAULT), *arguments],

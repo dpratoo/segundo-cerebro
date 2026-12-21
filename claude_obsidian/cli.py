@@ -38,6 +38,7 @@ from .paths import (
     VaultSelection,
     VaultSelectionError,
     assert_not_plugin_tree,
+    canonical,
     assert_unaliased_directory,
     resolve_vault_root,
 )
@@ -247,6 +248,65 @@ def command_transaction_inspect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _guarda_ejecutor_autoingesta(args: argparse.Namespace) -> None:
+    """Con CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR=1 solo vale la aprobación por política.
+
+    El agente sin interfaz tiene permitidos ``workflow inspect`` y ``workflow
+    apply`` por prefijo. Sin esta guarda podría pedir el hash a ``workflow
+    inspect`` y aprobar su propio plan con ``--approved-plan-sha256``,
+    saltándose la política: los orígenes permitidos de ``content_file``, el
+    solo anexar y los límites. También fija la bóveda a CLAUDE_OBSIDIAN_VAULT.
+    """
+    if os.environ.get("CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR") != "1" and not _en_trabajo_del_agente():
+        return
+    if getattr(args, "approved_plan_sha256", None):
+        raise TransactionValidationError(
+            "AUTOINGESTA_POLICY_REQUIRED",
+            "bajo el ejecutor de la autoingesta no se acepta --approved-plan-sha256: aplica con --policy",
+        )
+    accion = getattr(args, "workflow_command", None)
+    if getattr(args, "command", None) != "workflow" or accion not in ("inspect", "apply"):
+        return
+    if getattr(args, "policy", None) is None:
+        raise TransactionValidationError(
+            "AUTOINGESTA_POLICY_REQUIRED",
+            f"bajo el ejecutor de la autoingesta, workflow {accion} exige --policy",
+        )
+    esperada = os.environ.get("CLAUDE_OBSIDIAN_VAULT")
+    if not esperada:
+        # Falla cerrado: sin la bóveda fijada no hay con qué comparar.
+        raise TransactionValidationError(
+            "AUTOINGESTA_VAULT_MISMATCH",
+            "bajo el ejecutor de la autoingesta falta CLAUDE_OBSIDIAN_VAULT",
+        )
+    # El intermediario de Windows traduce las dos; si alguna llega en forma de
+    # Windows, se traduce aquí igual antes de comparar.
+    from .rutas_windows import ruta_desde_windows
+
+    fijada = canonical(ruta_desde_windows(esperada))
+    vault = getattr(args, "vault", None)
+    # "--vault ''" también es una ruta (la carpeta actual): se compara igual.
+    if vault is not None and canonical(ruta_desde_windows(vault)) != fijada:
+        raise TransactionValidationError(
+            "AUTOINGESTA_VAULT_MISMATCH",
+            "bajo el ejecutor de la autoingesta, --vault debe ser la bóveda de CLAUDE_OBSIDIAN_VAULT",
+        )
+    # La CLI usa exactamente la ruta comparada, no la que resolvería por su cuenta.
+    args.vault = str(fijada)
+
+
+def _en_trabajo_del_agente() -> bool:
+    """True si la carpeta actual es el directorio de trabajo del agente.
+
+    Segunda señal de la guarda por si la marca del ejecutor no llega (un
+    intermediario de Windows anterior no la reenvía).
+    """
+    try:
+        return Path.cwd().name.startswith("claude-obsidian-autoingesta-")
+    except OSError:
+        return False
+
+
 def command_workflow_inspect(args: argparse.Namespace) -> int:
     from .workflow import freeze_bundle, inspect_workflow
     root = _selection(args).root
@@ -255,7 +315,10 @@ def command_workflow_inspect(args: argparse.Namespace) -> int:
         _emit(report)
         return 0 if report['workflow_complete'] else 1
     # Ensayo sin escritura: la misma decisión que tomaría `workflow apply --policy`.
-    from .autoingesta_politica import decision_politica
+    from .autoingesta_politica import comprobar_origenes, decision_politica
+    from .transaction import _load_bundle
+    bundle, directory = _load_bundle(args.bundle)
+    comprobar_origenes(root, bundle, directory)
     frozen = freeze_bundle(args.bundle)
     report = inspect_workflow(root, frozen)
     report['policy_decision'] = decision_politica(root, args.policy, frozen, report)
@@ -358,7 +421,14 @@ def command_autoingesta_activar(args: argparse.Namespace) -> int:
 
     _require_write_platform()
     root = _selection(args).root
-    _emit(activar(root, ejecutar_automaticamente=False if args.no_ejecutar else None))
+    _emit(
+        activar(
+            root,
+            ejecutar_automaticamente=False if args.no_ejecutar else None,
+            raices_transcripciones=args.raiz_transcripciones,
+            windows=args.windows,
+        )
+    )
     return 0
 
 
@@ -1217,6 +1287,14 @@ def build_parser() -> argparse.ArgumentParser:
         "--no-ejecutar", action="store_true",
         help="Solo captura: no lanza el ejecutor al terminar cada sesión",
     )
+    auto_activar.add_argument(
+        "--raiz-transcripciones", action="append", default=[], metavar="RUTA",
+        help="Añade una raíz de transcripciones a transcript_roots (repetible; acepta rutas de Windows en WSL)",
+    )
+    auto_activar.add_argument(
+        "--windows", action="store_true",
+        help="Dentro de WSL: prepara la bóveda para Claude Code para Windows (pestaña Code de la app o claude.exe)",
+    )
     auto_activar.set_defaults(handler=_autoingesta_errores(command_autoingesta_activar))
     auto_desactivar = autoingesta_commands.add_parser("desactivar", help="Pone enabled en false")
     _add_vault_argument(auto_desactivar)
@@ -1521,6 +1599,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        _guarda_ejecutor_autoingesta(args)
         return int(args.handler(args))
     except VaultSelectionError as exc:
         print(f"ERR {exc.code}: {exc}", file=sys.stderr)

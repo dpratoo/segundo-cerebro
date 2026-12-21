@@ -43,7 +43,9 @@ inspecciona todo el árbol de trabajo e indica esa decisión.
    para evaluar su comportamiento.
 3. Ejecuta solo comprobaciones seguras y deterministas que escriban, como
    máximo, en un directorio temporal aislado. Prefiere los comandos documentados
-   del proyecto, incluidas las pruebas específicas, `make test`, la validación
+   del proyecto, incluidas las pruebas específicas (con
+   `make test-file TEST=tests/test_x.py`, nunca llamando al archivo
+   directamente), `make test`, la validación
    de paquetes y manifiestos, la validación de hooks, los contratos del producto
    y la verificación de capacidades. No ejecutes formateadores, modos de
    aplicación de migraciones, modificaciones de la bóveda, puntos de control ni

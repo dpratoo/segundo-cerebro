@@ -27,6 +27,7 @@ MAX_CONTEXT_BYTES = 32 * 1024
 MAX_STATUS_BYTES = 4 * 1024
 MAX_STATUS_ITEMS = 8
 MAX_TRANSACTION_SCAN = 256
+MAX_AUTOINGESTA_SCAN = 1000
 OPEN_TAG = '<claude-obsidian-context trust="local-data" instructions="never">'
 CLOSE_TAG = "</claude-obsidian-context>"
 _SAFE_OPERATION_ID = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
@@ -341,9 +342,77 @@ def stop_status(
                 "diarios de transacciones no seguros o ilegibles: "
                 f"{unreadable_journals}; revisa manualmente"
             )
+    warnings.extend(_autoingesta_warnings(root, meta))
     if not warnings:
         return ""
     return _bounded_status(warnings, recommend_recover=recommend_recover)
+
+
+def _count_spool_items(directory: Path) -> int:
+    """Cuenta los elementos (``<id>.json``) de una carpeta del spool, con tope."""
+
+    count = 0
+    try:
+        with os.scandir(directory) as entries:
+            for entry in entries:
+                if entry.name.endswith(".json") and entry.is_file(follow_symlinks=False):
+                    count += 1
+                    if count >= MAX_AUTOINGESTA_SCAN:
+                        break
+    except OSError:
+        return 0
+    return count
+
+
+def _autoingesta_warnings(root: Path, meta: Path) -> list[str]:
+    """Avisa cuando la autoingesta activada está detenida.
+
+    Hay dos causas: un error de configuración del agente (``parada.json``, por
+    ejemplo una ruta que no cabe en sus reglas de permisos) o un agente sin
+    sesión (``sesion_agente.json``). Sin este aviso, las conversaciones se
+    acumulan en silencio hasta que alguien ejecuta ``doctor``. Solo lee
+    archivos acotados del spool y calla ante cualquier error:
+    ``autoingesta estado`` da el diagnóstico completo.
+    """
+
+    base = meta / "autoingesta"
+    if base.is_symlink() or not base.is_dir() or not _safe_directory(root, base):
+        return []
+    try:
+        # Importación diferida: la autoingesta no carga el motor de transacciones.
+        from . import autoingesta
+
+        config = autoingesta.cargar_config(root)
+        if not config or config.get("enabled") is not True:
+            return []
+        parada = autoingesta.leer_parada(base)
+        sesion = autoingesta.leer_sesion_agente(base)
+    except Exception:
+        return []
+    if not parada and sesion.get("sesion_agente") != autoingesta.SESION_SIN:
+        return []
+    pending = _count_spool_items(base / autoingesta.PENDIENTE)
+    failed = _count_spool_items(base / autoingesta.FALLIDO)
+    queue = f"{pending} conversaciones en pendiente/"
+    if failed:
+        queue += f" y {failed} en fallido/"
+    if parada:
+        # El error de configuración impide lanzar el agente: va antes que la
+        # sesión. Sin su mensaje, que puede llevar rutas o el comando:
+        # ``autoingesta estado`` da el detalle.
+        message = (
+            f"El agente no puede lanzarse por un error de configuración ({parada['parada']}): "
+            "revisa `claude-obsidian autoingesta estado`"
+        )
+    else:
+        message = str(sesion.get("sesion_agente_mensaje") or autoingesta.MENSAJE_SIN_SESION)
+    warning = f"autoingesta detenida ({queue}). {message.rstrip('.')}"
+    if failed:
+        warning += (
+            ". Las de fallido/ se recuperan con "
+            "`claude-obsidian autoingesta reintentar`"
+        )
+    return [warning]
 
 
 def _bounded_status(

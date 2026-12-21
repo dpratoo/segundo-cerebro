@@ -4,6 +4,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -397,6 +398,94 @@ class PoliticaTests(unittest.TestCase):
         self.assertEqual(2, run.returncode, run.stderr)
         self.assertIn('ERR INVALID_AUTOINGESTA_POLICY:', run.stderr)
         self.assertFalse((self.vault / PAGE).exists())
+
+    # --- CLI bajo el ejecutor de la autoingesta ----------------------------------
+
+    def cli_ejecutor(self, *args: str, marca: bool = True, vault: bool = True,
+                     cwd: Path | None = None) -> subprocess.CompletedProcess:
+        """La CLI como la llama el agente: CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR=1 y la bóveda fijada."""
+        env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE_OBSIDIAN_')}
+        if marca:
+            env['CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR'] = '1'
+        if vault:
+            env['CLAUDE_OBSIDIAN_VAULT'] = str(self.vault)
+        return subprocess.run([sys.executable, '-B', str(CLI), *args], capture_output=True,
+                              text=True, timeout=60, env=env, cwd=cwd)
+
+    def test_cli_under_executor_rejects_self_approved_plans(self) -> None:
+        # Sin la guarda, el agente podía pedir el hash a workflow inspect y
+        # aprobar su propio plan, saltándose la política (aquí, un paquete que
+        # la política rechaza por no traer approval_basis).
+        path = self.save_bundle(self.bundle(basis=False))
+        before = self.snapshot()
+        inspected = self.cli('workflow', 'inspect', str(path), '--vault', str(self.vault))
+        self.assertEqual(0, inspected.returncode, inspected.stderr)
+        plan = json.loads(inspected.stdout)['approval_sha256']
+        for args in (('workflow', 'apply', str(path), '--vault', str(self.vault), '--approved-plan-sha256', plan),
+                     ('workflow', 'apply', str(path), '--approved-plan-sha256', plan),
+                     ('transaction', 'apply', str(path), '--vault', str(self.vault), '--approved-plan-sha256', plan),
+                     ('workflow', 'inspect', str(path), '--vault', str(self.vault)),
+                     ('workflow', 'apply', str(path), '--vault', str(self.vault))):
+            run = self.cli_ejecutor(*args)
+            self.assertEqual(2, run.returncode, (args, run.stdout, run.stderr))
+            self.assertIn('ERR AUTOINGESTA_POLICY_REQUIRED:', run.stderr, args)
+            self.assertNotIn('Traceback', run.stderr)
+        self.assertEqual(before, self.snapshot())
+        self.assertFalse((self.vault / '.vault-meta/transactions').exists())
+        # Fuera del ejecutor, la aprobación humana por hash sigue funcionando.
+        run = self.cli('workflow', 'apply', str(path), '--vault', str(self.vault), '--approved-plan-sha256', plan)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue((self.vault / PAGE).exists())
+
+    def test_cli_under_executor_applies_with_policy_only_in_its_vault(self) -> None:
+        path = self.save_bundle(self.bundle())
+        otra = self.base / 'otra'
+        (otra / '.obsidian').mkdir(parents=True)
+        for accion in ('inspect', 'apply'):
+            run = self.cli_ejecutor('workflow', accion, str(path), '--vault', str(otra),
+                                    '--policy', str(self.policy_path))
+            self.assertEqual(2, run.returncode, run.stderr)
+            self.assertIn('ERR AUTOINGESTA_VAULT_MISMATCH:', run.stderr)
+        self.assertFalse((self.vault / PAGE).exists())
+        self.assertFalse((otra / '.vault-meta').exists())
+        # La misma bóveda escrita de otra forma (ruta resuelta) se acepta.
+        inspected = self.cli_ejecutor('workflow', 'inspect', str(path), '--vault', str(self.vault.resolve()),
+                                      '--policy', str(self.policy_path))
+        self.assertEqual(0, inspected.returncode, inspected.stderr)
+        self.assertTrue(json.loads(inspected.stdout)['policy_decision']['permitido'])
+        run = self.cli_ejecutor('workflow', 'apply', str(path), '--vault', str(self.vault) + '/',
+                                '--policy', str(self.policy_path))
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertEqual(approval_basis(self.sha), json.loads(run.stdout)['approval_basis'])
+        self.assertTrue((self.vault / PAGE).exists())
+
+    def test_cli_guard_has_no_empty_or_missing_vault_bypass(self) -> None:
+        # Una bóveda falsa en el directorio de trabajo del agente: "--vault ''" y
+        # "--vault=" resolvían la carpeta actual y la CLI aplicaba allí.
+        path = self.save_bundle(self.bundle())
+        trabajo = self.base / 'claude-obsidian-autoingesta-x'
+        (trabajo / '.obsidian').mkdir(parents=True)
+        for forma in (['--vault', ''], ['--vault=']):
+            run = self.cli_ejecutor('workflow', 'apply', str(path), *forma, '--policy', str(self.policy_path),
+                                    cwd=trabajo)
+            self.assertEqual(2, run.returncode, run.stderr)
+            self.assertIn('ERR AUTOINGESTA_VAULT_MISMATCH:', run.stderr)
+        # Sin CLAUDE_OBSIDIAN_VAULT falla cerrado.
+        run = self.cli_ejecutor('workflow', 'inspect', str(path), '--policy', str(self.policy_path), vault=False)
+        self.assertEqual(2, run.returncode, run.stderr)
+        self.assertIn('ERR AUTOINGESTA_VAULT_MISMATCH:', run.stderr)
+        # Sin la marca (intermediario antiguo), el directorio de trabajo del
+        # agente basta para activar la guarda.
+        run = self.cli_ejecutor('workflow', 'apply', str(path), '--vault', str(self.vault),
+                                '--approved-plan-sha256', '0' * 64, marca=False, cwd=trabajo)
+        self.assertEqual(2, run.returncode, run.stderr)
+        self.assertIn('ERR AUTOINGESTA_POLICY_REQUIRED:', run.stderr)
+        self.assertFalse((trabajo / '.vault-meta').exists())
+        self.assertFalse((self.vault / PAGE).exists())
+        # Sin --vault se usa exactamente la bóveda fijada.
+        run = self.cli_ejecutor('workflow', 'apply', str(path), '--policy', str(self.policy_path), cwd=trabajo)
+        self.assertEqual(0, run.returncode, run.stderr)
+        self.assertTrue((self.vault / PAGE).exists())
 
     # --- regresiones de la revisión ----------------------------------------------
 
