@@ -237,6 +237,41 @@ def turnos_claude_code(data: bytes) -> List[Turno]:
     return turnos
 
 
+def turnos_antigravity(data: bytes) -> List[Turno]:
+    """Lee solo texto explícito. El resto incluye contexto del IDE y herramientas."""
+
+    turnos: List[Turno] = []
+    for linea in data.splitlines():
+        try:
+            paso = json.loads(linea)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(paso, dict) or paso.get("status") != "DONE":
+            continue
+        texto = paso.get("content")
+        if not isinstance(texto, str):
+            continue
+        marca = paso.get("created_at")
+        marca = marca if isinstance(marca, str) and len(marca) <= 64 else None
+        origen = (paso.get("type"), paso.get("source"))
+        if origen == ("USER_INPUT", "USER_EXPLICIT"):
+            # Los metadatos pueden incluir archivos abiertos y contexto privado.
+            texto = texto.partition("<ADDITIONAL_METADATA>")[0]
+            if "<USER_REQUEST>" in texto:
+                texto = texto.partition("<USER_REQUEST>")[2].partition("</USER_REQUEST>")[0]
+            elif texto.lstrip().startswith("<"):
+                continue
+            if texto.strip():
+                turnos.append(Turno("usuario", texto.strip(), marca))
+        elif origen == ("PLANNER_RESPONSE", "MODEL") and texto.strip() and turnos:
+            if turnos[-1].rol == "asistente":
+                previo = turnos.pop()
+                texto = previo.texto + "\n\n" + texto.strip()
+                marca = previo.marca or marca
+            turnos.append(Turno("asistente", texto.strip(), marca))
+    return turnos
+
+
 def metadatos_claude_code(data: bytes) -> Dict[str, str]:
     """Devuelve ``sessionId`` y ``cwd`` de la primera entrada que los tenga."""
 
@@ -526,6 +561,7 @@ def _render(
     proveedor: str,
 ) -> bytes:
     inicio, fin = limites_temporales(turnos)
+    nombre = "Google Antigravity" if proveedor == "antigravity" else "Claude Code"
     proyecto_linea = _linea_segura(proyecto) or "desconocido"
     fecha_titulo = (inicio or capturado)[:10]
     lineas = [
@@ -548,7 +584,7 @@ def _render(
             f"normalizador: {NORMALIZADOR}",
             "---",
             "",
-            f"# Conversación con Claude Code: {proyecto_linea}, {fecha_titulo} (parte {parte})",
+            f"# Conversación con {nombre}: {proyecto_linea}, {fecha_titulo} (parte {parte})",
             "",
         ]
     )

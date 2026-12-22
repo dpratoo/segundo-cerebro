@@ -1,4 +1,10 @@
-# Autoingesta de conversaciones de Claude Code
+# Autoingesta de conversaciones
+
+Para **Google Antigravity en Windows** sigue [esta guía](antigravity-windows.md).
+La cola y la política son comunes. Cada bóveda usa un solo proveedor. Las
+instrucciones de activación y los eventos siguientes corresponden a Claude Code.
+
+## Claude Code
 
 La autoingesta convierte cada conversación de Claude Code (la CLI, la pestaña
 Code de la app de escritorio o la extensión del IDE) en notas atómicas de tu
@@ -438,8 +444,8 @@ el tiempo de esa herramienta.
 
 ## Limitaciones de esta fase
 
-- Solo Claude Code. Las conversaciones de la pestaña Chat de la app de Claude,
-  de claude.ai, de Codex y de otros agentes no se capturan.
+- Se admiten Claude Code y, en Windows, Antigravity. La pestaña Chat de la app
+  de Claude, claude.ai, Codex y Gemini web quedan fuera de la captura.
 - El ejecutor necesita un `python3.11` o superior y el comando `claude` en el
   PATH que ven los hooks. Si `claude` no está en ese PATH, pon su ruta completa
   en `agente.comando` de `config.json`. En Windows nativo, el Python es el de

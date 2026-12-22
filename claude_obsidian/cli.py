@@ -427,6 +427,9 @@ def command_autoingesta_activar(args: argparse.Namespace) -> int:
             ejecutar_automaticamente=False if args.no_ejecutar else None,
             raices_transcripciones=args.raiz_transcripciones,
             windows=args.windows,
+            proveedor=args.proveedor,
+            instalar_hook=args.instalar_hook,
+            agy=args.agy,
         )
     )
     return 0
@@ -1276,7 +1279,7 @@ def build_parser() -> argparse.ArgumentParser:
     capture_session.set_defaults(handler=command_hook_capture_session)
 
     autoingesta = subcommands.add_parser(
-        "autoingesta", help="Captura e ingesta automática de conversaciones de Claude Code (doble consentimiento)"
+        "autoingesta", help="Captura e ingesta automática de conversaciones de Claude Code o Antigravity (doble consentimiento)"
     )
     autoingesta_commands = autoingesta.add_subparsers(dest="autoingesta_command", required=True)
     auto_activar = autoingesta_commands.add_parser(
@@ -1291,10 +1294,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--raiz-transcripciones", action="append", default=[], metavar="RUTA",
         help="Añade una raíz de transcripciones a transcript_roots (repetible; acepta rutas de Windows en WSL)",
     )
-    auto_activar.add_argument(
-        "--windows", action="store_true",
-        help="Dentro de WSL: prepara la bóveda para Claude Code para Windows (pestaña Code de la app o claude.exe)",
-    )
+    auto_activar.add_argument("--windows", action="store_true", help="Prepara el agente de Windows desde WSL")
+    auto_activar.add_argument("--proveedor", choices=("claude-code", "antigravity"), default="claude-code")
+    auto_activar.add_argument("--agy", help="Ruta absoluta de agy.exe para Antigravity en Windows")
+    auto_activar.add_argument("--instalar-hook", action="store_true",
+                              help="Añade el hook global Stop de Antigravity para esta bóveda de Windows")
     auto_activar.set_defaults(handler=_autoingesta_errores(command_autoingesta_activar))
     auto_desactivar = autoingesta_commands.add_parser("desactivar", help="Pone enabled en false")
     _add_vault_argument(auto_desactivar)

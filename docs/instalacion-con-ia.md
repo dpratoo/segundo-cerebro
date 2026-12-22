@@ -200,7 +200,7 @@ comandos de tu caso:
 1. `[System.Environment]::OSVersion.VersionString`, `$env:PROCESSOR_ARCHITECTURE`
    (`AMD64` o `ARM64`), `$env:USERNAME`, `$env:USERPROFILE`, `$env:APPDATA`,
    `$env:LOCALAPPDATA`.
-2. `Get-Command git, bash, python3, python, winget, claude, codex -All -ErrorAction SilentlyContinue | Format-List Name, Source`.
+2. `Get-Command git, bash, python3, python, winget, claude, codex, agy -All -ErrorAction SilentlyContinue | Format-List Name, Source`.
    **No ejecutes `python3` ni `python`**: si su ruta contiene `WindowsApps`, es
    un acceso directo que abre la Microsoft Store (no es Python). Un `bash.exe`
    de `System32` es el de WSL, no el de Git para Windows. Anota si hay Git para
@@ -559,7 +559,11 @@ Si no se cumple, detente y explícamelo.
    - **Codex para Windows**, solo si ya lo uso en Windows (app o CLI): este
      texto no lo instala y esta combinación no está probada; usa el mismo
      intermediario. Sigue con 3B (forma de Windows).
-   - Otro agente: en Windows solo están previstos los dos anteriores;
+   - **Antigravity para Windows** (App, IDE o CLI): sigue con 3C. Si quiero
+     autoingesta, también necesito la [CLI oficial](https://antigravity.google/docs/getting-started/?tab=cli)
+     de Windows. Comprueba `Get-Command agy.exe` y `agy --help`. Si falta, pide
+     permiso para instalarla desde Google. La sesión se comprueba en 6B.
+   - Otro agente: en Windows solo están previstos los tres anteriores;
      recomiéndame Claude.
    Anota cuál es el **agente diario**. Iniciaré sesión en él la primera vez
    que lo abra (paso 8); no hace falta ahora.
@@ -738,7 +742,29 @@ necesitan:
 6. Codex detecta las skills al abrir una conversación nueva (lo haré en el paso
    8). Recuérdamelo en el resumen.
 
-### 3C. Antigravity (App, IDE o CLI `agy`; solo macOS)
+### 3C. Antigravity (App, IDE o CLI `agy`, macOS y Windows)
+
+En **Windows nativo**, clona como se indica al inicio del paso 3. Usa
+`<CLON>\scripts\claude-obsidian.py` como `CORE` y el intermediario del anexo F
+como `PY`. Con mi permiso, crea las uniones de directorio de las skills en
+PowerShell. Conserva las entradas existentes y revisa cualquier conflicto antes
+de continuar. La autoingesta no depende de estas uniones.
+
+```powershell
+$clon = Join-Path $env:USERPROFILE '.local\share\segundo-cerebro'
+$destino = Join-Path $env:USERPROFILE '.gemini\config\skills'
+New-Item -ItemType Directory -Force -Path $destino | Out-Null
+Get-ChildItem -LiteralPath (Join-Path $clon 'skills') -Directory | ForEach-Object {
+    $ruta = Join-Path $destino $_.Name
+    if (Get-Item -LiteralPath $ruta -Force -ErrorAction SilentlyContinue) {
+        Write-Output "Revisar $ruta"
+    } elseif (Test-Path -LiteralPath (Join-Path $_.FullName 'SKILL.md')) {
+        New-Item -ItemType Junction -Path $ruta -Target $_.FullName
+    }
+}
+```
+
+Comprueba los 15 destinos y sigue con el paso 4. En **macOS**, sigue estos pasos.
 
 El instalador del repo no tiene opción para Antigravity. Su carpeta global
 oficial, que leen la App, el IDE y la CLI, es `~/.gemini/config/skills/`.
@@ -989,10 +1015,20 @@ instalarlo y para abrir la bóveda en él.
    `Cmd+G` / `Ctrl+G` o el icono de la barra izquierda. Al principio verá pocas
    notas; crecerá a medida que ingiera documentos. Pregúntame si la veo.
 
-## Paso 6B. Guardado automático de conversaciones (opcional, solo Claude Code)
+## Paso 6B. Guardado automático de conversaciones (opcional)
 
-Solo si mi agente diario es Claude Code (CLI, pestaña Code de la app o
-extensión de IDE) con el plugin del paso 3A. Con otros agentes, sáltalo.
+**Antigravity para Windows**. Pídeme permiso por separado para activar la
+autoingesta y para añadir el hook global. Explícame que abarca la App, el IDE
+y la CLI en todas las carpetas accesibles salvo las excluidas. Tras el mínimo
+de dos mensajes y 200 caracteres, cada nueva parte puede consumir cuota de mi
+cuenta de Google. Se ocultan los secretos reconocibles, con las limitaciones
+de la redacción automática. Las notas derivadas sí se respaldan. Explícame
+cómo excluir proyectos y conversaciones. Con mi permiso, sigue la
+[guía de Antigravity en Windows](antigravity-windows.md), verifica el estado
+y pasa al paso 7. Si declino, no actives nada y sigue con el paso 7.
+
+**Claude Code** (CLI, pestaña Code de la app o extensión de IDE) con el plugin
+del paso 3A. Sigue los puntos a continuación. Con otros agentes, sáltalos.
 
 1. **Explicación y permiso.** Pregúntame, como una pregunta aparte, si quiero
    que mis conversaciones con Claude Code se conviertan solas en notas de mi
@@ -1468,7 +1504,7 @@ El acceso directo muestra los avisos del respaldo si los hay (archivos
 - **Windows:** sigue las dos piezas del anexo E: el script
   `<PUENTE>\abrir-segundo-cerebro.ps1` y el acceso directo **Segundo cerebro**
   en el Escritorio y en el menú Inicio. El acceso, sin abrir ninguna ventana
-  negra, abre mi agente diario (la app de Claude, o Codex) y, si hay avisos
+  negra, abre mi agente diario (Claude, Antigravity o Codex) y, si hay avisos
   del respaldo, me los muestra en una ventana de aviso.
   - Con la app de Claude: la app solo toma el PATH nuevo (el intermediario)
     cuando se abre desde cero. Mira si ya está abierta:
@@ -1625,8 +1661,8 @@ Escríbelo en español, corto y sin jerga:
 7. **Opcional:** `CLAUDE_OBSIDIAN_SESSION_CONTEXT=1` hace que Claude Code lea
    un resumen de `wiki/hot.md` al empezar cada sesión. Solo si yo lo decido.
    **Guardado automático de conversaciones** (paso 6B): si lo activé, que mis
-   conversaciones de Claude Code se convierten solas en notas unos minutos
-   después de cerrarlas; que para excluir una basta decir "no guardes esta
+   conversaciones se convierten solas en notas unos minutos después de
+   cerrarlas en Claude Code o al terminar los turnos en Antigravity para Windows; que para excluir una basta decir "no guardes esta
    conversación"; que para ver cómo va pido "muéstrame el estado de la
    autoingesta"; y que para apagarlo pido "desactiva la autoingesta". Si no lo
    activé, que puedo pedirlo cuando quiera.
@@ -2464,6 +2500,8 @@ segundos (arranca Ubuntu para leer los avisos).
    - App de Claude: la ruta completa de su acceso `Claude.lnk` del menú
      Inicio (la que encontraste en 2B.8). Si la app se actualiza, ese acceso
      sigue sirviendo.
+   - Antigravity para Windows: el acceso del menú Inicio de la App o del IDE
+     que uso, o `agy` si elegí la CLI.
    - Codex para Windows: la ruta completa de su acceso del menú Inicio si es
      una app, o `codex` si es la CLI (se abre en una ventana de PowerShell en
      la bóveda). Lo mismo con `claude` si prefiero la CLI de Claude.

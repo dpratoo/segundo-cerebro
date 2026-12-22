@@ -21,7 +21,7 @@ política propia de esa herramienta.
   define también `CLAUDE_OBSIDIAN_SESSION_CONTEXT_VAULT` con la ruta canónica
   exacta de esa bóveda; esto impide que una configuración de proyecto no
   confiable redirija la inyección automática de contexto a otra bóveda privada.
-- El hook Stop emite solo el estado agregado de recuperación cuando se requiere
+- El hook Stop de Claude Code emite solo el estado agregado de recuperación cuando se requiere
   una intervención; no incluye identificadores de operación, rutas ni contenido de
   notas.
 - La autoingesta de conversaciones de Claude Code está desactivada por
@@ -37,6 +37,14 @@ política propia de esa herramienta.
   excluir una conversación diciendo "no guardes esta conversación", un proyecto
   con un archivo `.segundo-cerebro-ignorar` o con `proyectos_excluidos`.
   Consulta [la guía de autoingesta](docs/autoingesta.md).
+- En [Antigravity para Windows](docs/antigravity-windows.md), la autorización
+  del hook global `Stop` y la activación de la bóveda son independientes. El
+  hook recoge texto de conversaciones locales de la App, el IDE y la CLI.
+  El ejecutor envía la parte redactada y sus metadatos a Antigravity con la
+  cuenta de `agy.exe`. El proveedor puede conservar la ejecución en su historial
+  según su configuración. El núcleo no adjunta otras páginas de la bóveda.
+  Las notas derivadas sí pueden entrar en tu respaldo. Las exclusiones y las
+  limitaciones de la redacción también se aplican a este proveedor.
 - La captura desde el sistema de archivos copia los bytes direccionándolos por
   contenido y nunca elimina el origen visible en la bandeja de entrada.
 - La compatibilidad con imágenes, PDF y EPUB es solo de metadatos en el núcleo.

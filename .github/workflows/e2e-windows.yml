@@ -64,7 +64,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compilar el claude.exe falso
+      - name: Compilar los agentes de prueba de Claude y Antigravity
         timeout-minutes: 5
         run: ./tests/e2e_windows/e2e.ps1 -Escenario compilar
 
@@ -115,6 +115,11 @@ jobs:
         if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
         timeout-minutes: 10
         run: ./tests/e2e_windows/e2e.ps1 -Escenario guardas
+
+      - name: 'Antigravity con agy.exe simulado, hook Stop y transacción real'
+        if: ${{ !cancelled() && steps.preparar.outcome == 'success' }}
+        timeout-minutes: 8
+        run: ./tests/e2e_windows/e2e.ps1 -Escenario antigravity
 
       - name: Instalar Claude Code real
         id: claude

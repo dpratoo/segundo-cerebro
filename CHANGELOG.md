@@ -18,6 +18,10 @@ detalle de la implementación de las versiones anteriores.
   respalda en un repositorio privado de GitHub que se sincroniza solo. En Windows
   la instalación usa WSL sin que tengas que tocarlo y deja la bóveda lista para la
   pestaña Code de la app de escritorio de Claude.
+- [Autoingesta de Google Antigravity en Windows](docs/antigravity-windows.md).
+  El hook `Stop` de la App, el IDE y la CLI captura texto por partes. El
+  ejecutor usa `agy.exe` y el núcleo en WSL aplica la política de la bóveda.
+  La instalación conserva los otros hooks y rechaza cambios de proveedor.
 - Autoingesta de conversaciones de Claude Code ([docs/autoingesta.md](docs/autoingesta.md)),
   desactivada por defecto y con doble consentimiento
   (`CLAUDE_OBSIDIAN_AUTOINGESTA=1` y `autoingesta activar`). Los hooks

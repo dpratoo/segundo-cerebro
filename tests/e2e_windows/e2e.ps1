@@ -28,7 +28,7 @@
 param(
     [Parameter(Mandatory = $true)]
     [ValidateSet('compilar', 'ubuntu', 'puente', 'plugin', 'preparar', 'ok', 'sin_sesion', 'tiempo',
-        'unicode', 'guardas', 'claude', 'real', 'final')]
+        'unicode', 'guardas', 'antigravity', 'claude', 'real', 'final')]
     [string]$Escenario
 )
 
@@ -214,10 +214,15 @@ function Invoke-Proceso {
         [string]$Carpeta = $RAIZ,
         [hashtable]$Entorno = @{},
         [int]$Limite = 300,
-        [int]$EsperaTuberias = 15
+        [int]$EsperaTuberias = 15,
+        [string]$ComandoCmd
     )
     $psi = [System.Diagnostics.ProcessStartInfo]::new($Archivo)
-    foreach ($argumento in $Argumentos) { $psi.ArgumentList.Add($argumento) }
+    if ($ComandoCmd) {
+        $psi.Arguments = '/d /s /c "' + $ComandoCmd + '"'
+    } else {
+        foreach ($argumento in $Argumentos) { $psi.ArgumentList.Add($argumento) }
+    }
     $psi.UseShellExecute = $false
     $psi.CreateNoWindow = $true
     $psi.RedirectStandardInput = $true
@@ -802,6 +807,10 @@ function Invoke-Compilar {
         '/codepage:65001', '/r:System.Management.dll', "/out:$FALSO", (Join-Path $PSScriptRoot 'claude_falso.cs'))
     if ($r.Salida.Trim()) { Write-Host $r.Salida }
     Exigir ($r.Codigo -eq 0 -and (Test-Path -LiteralPath $FALSO)) 'claude.exe falso compilado'
+    $agy = Join-Path $carpeta 'agy.exe'
+    $r = Invoke-Proceso -Archivo $csc -Argumentos @('/nologo', '/target:exe', '/platform:anycpu',
+        '/codepage:65001', "/out:$agy", (Join-Path $PSScriptRoot 'agy_falso.cs'))
+    Assert-Codigo $r 'compilar agy.exe simulado'
     Exigir (Test-Path -LiteralPath $GIT_BASH) "Git Bash en $GIT_BASH"
     # Prueba rápida del falso, sin WSL.
     $modo = Join-Path $carpeta 'modo.txt'
@@ -956,6 +965,46 @@ function Invoke-Preparar {
 
 # ---------------------------------------------------------------------------
 # Escenarios de la autoingesta
+
+function Invoke-EscenarioAntigravity {
+    $boveda = Join-Path $RAIZ 'antigravity\Mi bóveda'
+    $proyecto = Join-Path $RAIZ 'antigravity\Equipo Ámbar'
+    New-Item -ItemType Directory -Force -Path $proyecto | Out-Null
+    New-Boveda $boveda
+    $agy = Join-Path $RAIZ 'falso\agy.exe'
+    $r = Invoke-Cli -Argumentos @('autoingesta', 'activar', '--windows', '--proveedor', 'antigravity',
+        '--vault', $boveda, '--agy', $agy, '--instalar-hook')
+    Assert-Codigo $r 'activar Antigravity con el hook global'
+    $config = Join-Path $boveda '.vault-meta\autoingesta\config.json'
+    $datos = Read-Json $config
+    $datos.espera_segundos = 1
+    Write-Utf8 $config (ConvertTo-Json $datos -Depth 12)
+    $hooks = Read-Json (Join-Path $env:USERPROFILE '.gemini\config\hooks.json')
+    $cmd = $hooks.'segundo-cerebro-autoingesta'.Stop[0].command
+    Exigir ([bool]$cmd) 'comando Stop instalado'
+    $id = [Guid]::NewGuid().ToString()
+    $ruta = Join-Path $env:USERPROFILE ".gemini\antigravity-ide\brain\$id\.system_generated\logs\transcript.jsonl"
+    $pasos = @(
+        @{type='USER_INPUT'; source='USER_EXPLICIT'; status='DONE'; content=('<USER_REQUEST>Usaremos el calendario del equipo. ñandú token=secreto123 ' + ('informe ' * 27) + '</USER_REQUEST><ADDITIONAL_METADATA>NO_EXPORTAR</ADDITIONAL_METADATA>')}
+        @{type='PLANNER_RESPONSE'; source='MODEL'; status='DONE'; content='Entendido.'; thinking='NO_EXPORTAR'}
+        @{type='USER_INPUT'; source='USER_EXPLICIT'; status='DONE'; content='<USER_REQUEST>Guarda los plazos en ese calendario.</USER_REQUEST>'}
+    )
+    Write-Utf8 $ruta (($pasos | ForEach-Object { ConvertTo-Json $_ -Compress }) -join [Environment]::NewLine)
+    $evento = @{ hookEventName='Stop'; fullyIdle=$true; conversationId=$id; rootConversationId=$id
+                 transcriptPath=$ruta; cwd=$proyecto; workspacePaths=@($proyecto) }
+    $r = Invoke-Proceso -Archivo $env:ComSpec -ComandoCmd $cmd -Entrada (ConvertTo-Json $evento -Compress) -Entorno (Get-EntornoApp)
+    Assert-Codigo $r 'Stop de Antigravity vía cmd.exe'
+    $log = Join-Path $boveda '.vault-meta\autoingesta\ejecutor.log'
+    Wait-FinEjecutor @{ Log=$log; BovedaWsl=(ConvertTo-RutaWsl $boveda) }
+    if (Test-Path -LiteralPath $log) { Write-Host (Read-Texto $log) }
+    $r = Invoke-Cli -Argumentos @('autoingesta', 'estado', '--vault', $boveda)
+    $estado = ConvertFrom-JsonSalida $r 'estado de Antigravity'
+    Exigir ($estado.contadores.hecho -eq 1) 'la política aprobó y el núcleo aplicó una transacción'
+    $nota = Join-Path $boveda 'wiki\concepts\calendario-de-entregas.md'
+    Exigir ((Read-Texto $nota).Contains('Usaremos el calendario del equipo.')) 'nota atómica de Antigravity'
+    $archivos = @(Get-ChildItem -LiteralPath (Join-Path $boveda '.raw\conversaciones\antigravity') -Filter '*.md')
+    Exigir ($archivos.Count -eq 1) 'una única conversación de Antigravity'
+}
 
 function Invoke-EscenarioOk {
     $e = New-Escenario -Nombre 'ok'
@@ -1184,6 +1233,7 @@ $escenarios = @{
     puente = { Invoke-InstalarPuente }
     plugin = { Invoke-CopiarPlugin }
     preparar = { Invoke-Preparar }
+    antigravity = { Invoke-EscenarioAntigravity }
     ok = { Invoke-EscenarioOk }
     sin_sesion = { Invoke-EscenarioSinSesion }
     tiempo = { Invoke-EscenarioTiempo }

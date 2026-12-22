@@ -63,6 +63,8 @@ El resultado es una bóveda de Obsidian normal que sigue siendo útil con o sin 
 
 **¿Prefieres que tu asistente de IA lo instale todo?** Copia el prompt de [instalación guiada por IA](docs/instalacion-con-ia.md) y pégalo en Claude Code, Codex u otro agente de programación, en macOS, Windows o Linux. Instala lo necesario, crea tu bóveda, instala Obsidian y, si lo aceptas, la respalda en un repositorio privado de GitHub que se sincroniza solo. Solo tienes que responder "sí" o "no" e iniciar sesión en tus cuentas.
 
+**¿Usas Google Antigravity en Windows?** La [guía de autoingesta](docs/antigravity-windows.md) explica cómo conectar la App, el IDE o la CLI con Obsidian mediante WSL y tu cuenta de Antigravity.
+
 Si prefieres hacerlo a mano: necesitas [Claude Code](https://claude.com/product/claude-code), Python 3.11 o superior y, para la parte visual, [Obsidian](https://obsidian.md). Instala el plugin con dos comandos:
 
 ```bash
@@ -354,7 +356,7 @@ Sí. Las skills siguen el formato abierto Agent Skills. Claude Code recibe el pl
 
 **Requisitos.** Python 3.11 o superior, una versión actual de Claude Code para el plugin (u otro host de Agent Skills), Obsidian para la parte visual y Bash para los scripts de configuración. Git solo se necesita para el desarrollo o los puntos de control.
 
-**Límites.** No es un servicio de sincronización en la nube ni un verificador de datos, y no reemplaza las copias de respaldo. Solo guarda tus conversaciones de Claude Code si activas la [autoingesta](docs/autoingesta.md), que está desactivada por defecto y necesita doble consentimiento. Los PDF y las páginas web necesitan herramientas adicionales para obtener el texto completo.
+**Límites.** No es un servicio de sincronización en la nube ni un verificador de datos, y no reemplaza las copias de respaldo. Solo guarda tus conversaciones de Claude Code o de Antigravity en Windows si activas la [autoingesta](docs/autoingesta.md), que está desactivada por defecto y necesita doble consentimiento. Los PDF y las páginas web necesitan herramientas adicionales para obtener el texto completo.
 
 **Desinstalación.** Quitar el plugin nunca elimina tu bóveda. Tus notas, fuentes y ajustes de Obsidian siguen siendo tuyos: `claude plugin uninstall claude-obsidian@segundo-cerebro`.
 

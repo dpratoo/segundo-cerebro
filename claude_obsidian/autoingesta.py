@@ -37,6 +37,7 @@ from .conversation import (
     redactar_turnos,
     render_markdown,
     turnos_claude_code,
+    turnos_antigravity,
 )
 from .json_utils import strict_json_loads
 from .paths import (
@@ -95,7 +96,7 @@ ESPERA_BLOQUEO_CAPTURA = 2.0
 ESPERA_BLOQUEO_CAPTURA_FINAL = 10.0
 OBSOLETO_BLOQUEO_CAPTURA = 60.0
 OBSOLETO_BLOQUEO_EJECUTOR = 2 * 60 * 60.0
-EVENTOS = ("SessionEnd", "PreCompact", "manual")
+EVENTOS = ("SessionEnd", "PreCompact", "Stop", "manual")
 # Prefijo del directorio de trabajo del agente. Una sesión cuyo cwd lo lleva es
 # del propio ejecutor y nunca se captura (defensa adicional contra bucles si la
 # marca CLAUDE_OBSIDIAN_AUTOINGESTA_EJECUTOR no llegara al hook).
@@ -367,8 +368,10 @@ def validar_config(bruto: Any) -> Dict[str, Any]:
         agente.update(bruto["agente"])
     config["agente"] = agente
     _booleano(config["enabled"], "enabled")
-    if config["proveedor"] != "claude-code":
-        raise AutoingestaError("INVALID_AUTOINGESTA_CONFIG", "proveedor debe ser claude-code")
+    if config["proveedor"] not in ("claude-code", "antigravity"):
+        raise AutoingestaError("INVALID_AUTOINGESTA_CONFIG", "proveedor debe ser claude-code o antigravity")
+    if config["proveedor"] == "antigravity" and not bruto.get("transcript_roots"):
+        raise AutoingestaError("INVALID_AUTOINGESTA_CONFIG", "faltan raíces de Antigravity")
     _lista_cadenas(config["transcript_roots"], "transcript_roots")
     _entero(config["min_turnos_usuario"], "min_turnos_usuario", 0)
     _entero(config["min_caracteres_usuario"], "min_caracteres_usuario", 0)
@@ -428,7 +431,7 @@ def raices_transcripcion(config: Mapping[str, Any], environ: Mapping[str, str]) 
         canonical(_expandir(ruta_desde_windows(r, environ=environ), environ)) for r in config["transcript_roots"]
     ]
     config_dir = environ.get("CLAUDE_CONFIG_DIR")
-    if config_dir:
+    if config_dir and config["proveedor"] == "claude-code":
         config_dir = ruta_desde_windows(config_dir, environ=environ)
         raices.append(canonical(Path(_expandir(config_dir, environ)) / "projects"))
     unicas: List[Path] = []
@@ -680,7 +683,7 @@ def leer_metadatos(base: Path, estado: str, identificador: str) -> Dict[str, Any
 
 
 _SHA256 = re.compile(r"^[0-9a-f]{64}$")
-_DESTINO_RAW = re.compile(r"^\.raw/conversaciones/claude-code/[A-Za-z0-9._-]+\.md$")
+_DESTINO_RAW = re.compile(r"^\.raw/conversaciones/(claude-code|antigravity)/[A-Za-z0-9._-]+\.md$")
 
 
 def _problema_metadatos(meta: Mapping[str, Any], identificador: str) -> Optional[str]:
@@ -695,7 +698,9 @@ def _problema_metadatos(meta: Mapping[str, Any], identificador: str) -> Optional
         return "parte"
     if not isinstance(meta.get("sha256_markdown"), str) or not _SHA256.match(meta["sha256_markdown"]):
         return "sha256_markdown"
-    if not isinstance(meta.get("destino_raw"), str) or not _DESTINO_RAW.match(meta["destino_raw"]):
+    destino = meta.get("destino_raw")
+    coincidencia = _DESTINO_RAW.fullmatch(destino) if isinstance(destino, str) else None
+    if not coincidencia or coincidencia[1] != meta.get("proveedor", "claude-code"):
         return "destino_raw"
     return None
 
@@ -858,7 +863,7 @@ def _directorio_recaptura(base: Path, *, crear: bool) -> Optional[Path]:
 
 
 def registrar_recaptura(
-    base: Path, session_id: str, transcript_path: Any, evento: str, cwd: Any
+    base: Path, session_id: str, transcript_path: Any, evento: str, cwd: Any, espacios: Optional[List[str]] = None
 ) -> Path:
     """Deja constancia de una captura aplazada; el ejecutor la repite más tarde."""
 
@@ -874,6 +879,7 @@ def registrar_recaptura(
             "transcript_path": str(transcript_path),
             "evento": evento,
             "cwd": None if cwd is None else str(cwd),
+            "espacios": espacios,
             "registrado_en": ahora_iso(),
         },
     )
@@ -907,6 +913,7 @@ def procesar_recapturas(raiz: Path, base: Path, environ: Mapping[str, str]) -> L
                 evento,
                 marca.get("cwd"),
                 environ,
+                espacios=marca.get("espacios"),
             )
         except (AutoingestaError, OSError, ValueError, KeyError, TypeError) as exc:
             codigo = getattr(exc, "code", type(exc).__name__)
@@ -931,6 +938,35 @@ def _session8(session_id: str) -> str:
     return (limpio or "sesion")[:8]
 
 
+def _parte_ampliable(base: Path, sesion: str, anterior: Any, turnos: List[Turno],
+                     desde: int, proyecto: str, limite: int) -> Optional[Dict[str, Any]]:
+    """Solo agrupa un Stop pendiente intacto, sin intentos y con el mismo prefijo."""
+
+    if not isinstance(anterior, dict):
+        return None
+    ident = anterior.get("ultimo_id")
+    if not id_valido(ident) or estado_de_elemento(base, ident) != PENDIENTE:
+        return None
+    try:
+        meta = leer_metadatos(base, PENDIENTE, ident)
+    except AutoingestaError:
+        return None
+    inicio = meta.get("turnos_desde")
+    if (meta.get("evento") != "Stop" or meta.get("proveedor") != "antigravity"
+            or meta["session_id"] != sesion or meta.get("proyecto") != proyecto
+            or meta.get("intentos") != 0 or meta.get("ultimo_error")
+            or meta.get("parte") != anterior.get("partes") or meta.get("turnos_hasta") != desde
+            or not isinstance(inicio, int) or not 0 <= inicio < desde
+            or not isinstance(meta.get("capturado_en"), str)):
+        return None
+    previos, _ = redactar_turnos(turnos[inicio:desde])
+    original = render_markdown(previos, session_id=sesion, parte=meta["parte"], proyecto=proyecto,
+                               capturado=meta["capturado_en"], max_bytes=sys.maxsize, proveedor="antigravity")
+    if len(original) > limite or hashlib.sha256(original).hexdigest() != meta["sha256_markdown"]:
+        return None
+    return meta
+
+
 def capturar_transcripcion(
     vault: "str | os.PathLike[str] | Path",
     transcript_path: "str | os.PathLike[str] | Path",
@@ -941,6 +977,7 @@ def capturar_transcripcion(
     *,
     config: Optional[Mapping[str, Any]] = None,
     ahora: Optional[str] = None,
+    espacios: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """Normaliza una transcripción y deja un elemento en ``pendiente/``.
 
@@ -973,12 +1010,27 @@ def capturar_transcripcion(
     transcript_original = os.fspath(transcript_path)
     cwd_original = None if cwd is None else os.fspath(cwd)
     transcript_path = ruta_desde_windows(transcript_original, environ=env)
-    data = leer_transcripcion(
+    es_agy = config["proveedor"] == "antigravity"
+    if evento != "manual" and (evento == "Stop") != es_agy:
+        raise AutoingestaError("INVALID_AUTOINGESTA_EVENT", "evento de otro proveedor")
+    raices = raices_transcripcion(config, env)
+    motivo_exclusion = None
+    if es_agy:
+        from .antigravity import excluir_espacio, id_transcripcion
+
+        session_id = id_transcripcion(Path(transcript_path), raices, session_id)
+        if evento == "manual" and not cwd_original:
+            raise AutoingestaError("INVALID_WORKSPACE", "para Antigravity indica el proyecto con --cwd")
+        motivo_exclusion = excluir_espacio(cwd_original, espacios if espacios is not None else [],
+                                           config, env, PREFIJO_TRABAJO)
+        if motivo_exclusion == "ejecutor":
+            return {"estado": "excluida", "motivo": "ejecutor"}
+    data = b"" if motivo_exclusion else leer_transcripcion(
         transcript_path,
-        raices=raices_transcripcion(config, env),
+        raices=raices,
         max_bytes=config["max_bytes_transcripcion"],
     )
-    meta_transcripcion = metadatos_claude_code(data)
+    meta_transcripcion = {} if es_agy else metadatos_claude_code(data)
     if session_id is None:
         session_id = meta_transcripcion.get("session_id") or Path(transcript_path).stem
     if not _ID_SESION.match(session_id or ""):
@@ -1033,15 +1085,20 @@ def capturar_transcripcion(
     espera = ESPERA_BLOQUEO_CAPTURA_FINAL if evento == "SessionEnd" else ESPERA_BLOQUEO_CAPTURA
     if not tomar_bloqueo(bloqueo, espera=espera, obsoleto=OBSOLETO_BLOQUEO_CAPTURA):
         # No se pierde: el ejecutor (o la siguiente captura manual) la repite.
-        registrar_recaptura(base, session_id, transcript_original, evento, cwd_original)
+        registrar_recaptura(base, session_id, transcript_original, evento, cwd_original, espacios)
         registrar(base, f"captura aplazada ({evento}): bloqueo de captura ocupado")
         return {"estado": "ocupado", "aplazada": True}
     try:
         sesiones = cargar_sesiones(base)
         estado = _estado_sesion(sesiones, session_id)
-        if estado.get("excluida"):
+        if motivo_exclusion or estado.get("excluida"):
+            # Una sesión puede reabrirse en otra carpeta. No recuperar después
+            # mensajes de su período excluido junto con los turnos nuevos.
+            if motivo_exclusion and not estado.get("excluida"):
+                sesiones[session_id] = {**estado, "excluida": True}
+                escribir_json_atomico(base, ARCHIVO_SESIONES, sesiones)
             descartar_sesion(base, session_id)
-            return {"estado": "excluida", "motivo": "frase"}
+            return {"estado": "excluida", "motivo": motivo_exclusion or "frase"}
         if proyecto.startswith(PREFIJO_TRABAJO):
             return {"estado": "excluida", "motivo": "ejecutor"}
         if cwd_sin_equivalente:
@@ -1057,7 +1114,7 @@ def capturar_transcripcion(
         if excluido_por_proyecto(cwd, patrones_excluidos, home, sin_mayusculas=sin_mayusculas):
             return {"estado": "excluida", "motivo": "proyecto"}
 
-        turnos = turnos_claude_code(data)
+        turnos = turnos_antigravity(data) if es_agy else turnos_claude_code(data)
         if pide_exclusion(turnos):
             estado["excluida"] = True
             sesiones[session_id] = estado
@@ -1074,7 +1131,9 @@ def capturar_transcripcion(
             nuevos = [continuacion] + nuevos
         if not nuevos:
             return {"estado": "sin_cambios"}
-        if not pasa_prefiltro(
+        # Stop llega en cada turno. Tras alcanzar el mínimo de la sesión,
+        # conserva también su último turno aunque llegue solo.
+        if not (es_agy and estado["partes"]) and not pasa_prefiltro(
             nuevos,
             min_turnos_usuario=config["min_turnos_usuario"],
             min_caracteres_usuario=config["min_caracteres_usuario"],
@@ -1110,6 +1169,21 @@ def capturar_transcripcion(
                 f"omitidos los turnos {desde}-{hasta} de una sesión: CONVERSATION_TOO_LARGE",
             )
             return {"estado": "omitido", "motivo": "CONVERSATION_TOO_LARGE", "turnos_desde": desde, "turnos_hasta": hasta}
+        # Un Stop por turno no debe implicar una llamada a agy por turno.
+        # Solo se sustituye la instantánea anterior si cabe íntegra con lo nuevo.
+        sustituido = None
+        if evento == "Stop" and estado["partes"] and continuacion is None:
+            previa = _parte_ampliable(base, session_id, sesiones.get(session_id), turnos, desde,
+                                     proyecto, config["max_bytes_conversacion"])
+            if previa:
+                juntos, total = redactar_turnos(turnos[previa["turnos_desde"]:])
+                combinado = render_markdown(juntos, session_id=session_id, parte=previa["parte"],
+                                            proyecto=proyecto, capturado=capturado_en,
+                                            max_bytes=sys.maxsize, proveedor=proveedor)
+                if len(combinado) <= config["max_bytes_conversacion"]:
+                    sustituido = previa["id"]
+                    desde, parte = previa["turnos_desde"], previa["parte"]
+                    markdown, redactados, conteos = combinado, juntos, total
         sha = hashlib.sha256(markdown).hexdigest()
         identificador = calcular_id(proveedor, session_id, parte, sha)
         estado_previo = estado_de_elemento(base, identificador)
@@ -1133,7 +1207,7 @@ def capturar_transcripcion(
                 "bytes": len(markdown),
                 "redacciones": conteos,
                 "destino_raw": (
-                    f".raw/conversaciones/claude-code/{fecha}-{_session8(session_id)}-p{parte}-{sha[:8]}.md"
+                    f".raw/conversaciones/{proveedor}/{fecha}-{_session8(session_id)}-p{parte}-{sha[:8]}.md"
                 ),
                 "intentos": 0,
                 "ultimo_error": None,
@@ -1143,7 +1217,14 @@ def capturar_transcripcion(
             escribir_atomico(pendiente, identificador + ".md", markdown)
             escribir_json_atomico(pendiente, identificador + ".json", metadatos)
         sesiones[session_id] = {**avance, "partes": parte}
+        if evento == "Stop":
+            sesiones[session_id]["ultimo_id"] = identificador
         escribir_json_atomico(base, ARCHIVO_SESIONES, sesiones)
+        if sustituido and sustituido != identificador and estado_previo is None:
+            # Publica el nuevo par antes de retirar el anterior. El ejecutor
+            # comprueba el último id bajo este mismo bloqueo al tomarlo.
+            for extension in (".json", ".md"):
+                (base / PENDIENTE / (sustituido + extension)).unlink(missing_ok=True)
         return {
             "estado": "capturado" if estado_previo is None else "duplicado",
             "id": identificador,
@@ -1428,7 +1509,8 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
     # La bóveda debe venir de CLAUDE_OBSIDIAN_VAULT: nunca se descubre desde el
     # cwd de la sesión, que puede ser un repositorio ajeno con su propia
     # configuración de autoingesta.
-    if not environ.get(ENV_VAULT):
+    vault_env = ruta_desde_windows(environ.get(ENV_VAULT, ""), environ=environ)
+    if not os.path.isabs(vault_env):
         return 0
     base: Optional[Path] = None
     try:
@@ -1438,13 +1520,27 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
         entrada = strict_json_loads(data.decode("utf-8"))
         if not isinstance(entrada, dict):
             return 0
-        session_id = entrada.get("session_id")
-        transcript_path = entrada.get("transcript_path")
-        evento = entrada.get("hook_event_name")
+        es_agy = entrada.get("hookEventName") == "Stop"
+        espacios = None
         cwd = entrada.get("cwd")
+        if es_agy:
+            session_id = entrada.get("conversationId")
+            transcript_path = entrada.get("transcriptPath")
+            evento = "Stop"
+            espacios = entrada.get("workspacePaths")
+            if (entrada.get("fullyIdle") is not True
+                    or entrada.get("rootConversationId", session_id) != session_id
+                    or not isinstance(espacios, list) or not isinstance(cwd, str)):
+                return 0
+            if not cwd and espacios:
+                cwd = espacios[0]
+        else:
+            session_id = entrada.get("session_id")
+            transcript_path = entrada.get("transcript_path")
+            evento = entrada.get("hook_event_name")
+            if evento not in {"SessionEnd", "PreCompact"}:
+                return 0
         if not isinstance(session_id, str) or not isinstance(transcript_path, str) or not transcript_path:
-            return 0
-        if evento not in {"SessionEnd", "PreCompact"}:
             return 0
         if not isinstance(cwd, str) or not cwd:
             cwd = None
@@ -1455,7 +1551,7 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
             seleccion = resolve_vault_root(
                 None,
                 start=None if cwd is None else ruta_desde_windows(cwd, environ=environ),
-                environ=environ,
+                environ={**environ, ENV_VAULT: vault_env},
                 plugin_root=PLUGIN_ROOT,
                 allow_plugin_root=False,
             )
@@ -1468,12 +1564,14 @@ def capturar_desde_hook(stdin: "BinaryIO | Any", environ: Mapping[str, str], *, 
         config = cargar_config(raiz)
         if config is None or config.get("enabled") is not True:
             return 0
+        if es_agy != (config["proveedor"] == "antigravity"):
+            return 0
         resultado = capturar_transcripcion(
-            raiz, transcript_path, session_id, evento, cwd, environ, config=config
+            raiz, transcript_path, session_id, evento, cwd, environ, config=config, espacios=espacios
         )
         if resultado.get("estado") == "capturado":
             registrar(base, f"captura {resultado.get('id')} {evento} parte {resultado.get('parte')}")
-        if config["ejecutar_automaticamente"] and evento == "SessionEnd":
+        if config["ejecutar_automaticamente"] and evento in ("SessionEnd", "Stop"):
             if listar_elementos(base, PENDIENTE) or hay_recapturas(base):
                 lanzar_ejecutor_desacoplado(
                     raiz,
@@ -1941,7 +2039,7 @@ def herramientas_prohibidas(vault: Path, raices: List[Path]) -> str:
 
 
 def validar_comando_agente(config: Mapping[str, Any], environ: Mapping[str, str]) -> None:
-    """Rechaza un ``agente.comando`` que no sea Claude Code u opciones que cambien permisos."""
+    """Exige el ejecutable del proveedor y rechaza opciones que cambien sus permisos."""
 
     agente = config["agente"]
     for argumento in list(agente["comando"][1:]) + list(agente["argumentos_extra"]):
@@ -1953,6 +2051,11 @@ def validar_comando_agente(config: Mapping[str, Any], environ: Mapping[str, str]
     if ejecutable.lower().endswith((".exe", ".cmd")):
         # En Windows los nombres de archivo no distinguen mayúsculas.
         ejecutable = ejecutable.lower()
+    if config.get("proveedor") == "antigravity":
+        if (ejecutable != "agy.exe" or not Path(agente["comando"][0]).is_absolute()
+                or len(agente["comando"]) != 1 or agente["argumentos_extra"] or agente.get("windows") is False):
+            raise AutoingestaError("AGENT_COMMAND_NOT_ALLOWED", "Antigravity requiere la ruta de agy.exe sin opciones")
+        return
     prueba = environ.get(ENV_AGENTE_PRUEBA) == "1"
     if ejecutable not in EJECUTABLES_AGENTE and not prueba:
         raise AutoingestaError(
@@ -2030,7 +2133,7 @@ def comando_agente(
 
 
 def modo_windows(config: Mapping[str, Any], environ: Mapping[str, str], *, wsl: Optional[bool] = None) -> bool:
-    """True si el agente es ``claude.exe`` de Windows lanzado desde WSL.
+    """True si el agente es un ejecutable de Windows lanzado desde WSL.
 
     ``agente.windows`` lo fuerza (true) o lo impide (false); sin esa clave se
     usa el modo Windows si ``agente.comando[0]`` termina en ``.exe`` y el
@@ -2272,11 +2375,22 @@ try {
   exit 127
 }
 $ErrorActionPreference = 'Continue'
-$proceso.StandardInput.Close()
 $out = $proceso.StandardOutput.ReadToEndAsync()
 $err = $proceso.StandardError.ReadToEndAsync()
 $marca = ''
-if ($proceso.WaitForExit([int]$datos.timeout_ms)) {
+$restante = [int]$datos.timeout_ms
+if ($datos.entrada) {
+  # UTF-8 sin BOM, incluso en Windows PowerShell 5.1. Limitar también la escritura.
+  $reloj = [Diagnostics.Stopwatch]::StartNew()
+  $bytes = $utf8.GetBytes([string]$datos.entrada)
+  try {
+    $envio = $proceso.StandardInput.BaseStream.WriteAsync($bytes, 0, $bytes.Length)
+    [void]$envio.Wait($restante)
+  } catch { }
+  $restante = [Math]::Max(0, [int]($restante - $reloj.ElapsedMilliseconds))
+}
+if ($restante -gt 0) { try { $proceso.StandardInput.Close() } catch { } }
+if ($proceso.WaitForExit($restante)) {
   $proceso.WaitForExit()
   $codigo = $proceso.ExitCode
 } else {
@@ -2288,7 +2402,10 @@ if ($proceso.WaitForExit([int]$datos.timeout_ms)) {
 }
 $texto = ''
 if ($out.Wait(10000)) { $texto += $out.Result }
-if ($err.Wait(10000)) { $texto += $err.Result }
+if ($err.Wait(10000)) {
+  if ($datos.entrada) { $texto += "`n" }
+  $texto += $err.Result
+}
 Escribir ($texto + $marca)
 exit $codigo
 """
@@ -2411,6 +2528,21 @@ def plan_agente(
 
     cli = SCRIPT_CLI if cli is None else cli
     spool = base / PROCESANDO / (str(metadatos["id"]) + ".md")
+    if config["proveedor"] == "antigravity":
+        from .antigravity_ingesta import fuente_verificada, solicitud
+
+        validar_comando_agente(config, environ)
+        exe = Path(config["agente"]["comando"][0])
+        if not windows or not powershell or not exe.is_file():
+            raise AutoingestaError("AGENT_WINDOWS_UNAVAILABLE", "Antigravity requiere agy.exe y PowerShell desde WSL")
+        fuente = fuente_verificada(spool, metadatos, config["max_bytes_conversacion"])
+        argumentos, entrada = solicitud(fuente)
+        datos = datos_envoltorio_windows(_forma_windows(exe, montaje, "\\"), argumentos,
+                                         vault_windows="", timeout=config["agente"]["timeout_segundos"])
+        datos.update(entrada=entrada, prefijos=[], entorno={ENV_EJECUTOR: "1"})
+        escribir_json_atomico(trabajo, ARCHIVO_ENVOLTORIO, datos)
+        return comando_envoltorio_windows(powershell), entorno_agente_windows(environ, raiz)
+
     politica = ruta_politica(base)
     raices = raices_transcripcion(config, environ)
     if not windows:
@@ -2645,7 +2777,9 @@ _MARCAS_SIN_SESION = ("not logged in", "oauth session expired", "failed to authe
 MENSAJE_SIN_SESION = "El comando claude de la terminal no tiene sesión: ejecuta claude auth login"
 
 
-def mensaje_sin_sesion(windows: bool) -> str:
+def mensaje_sin_sesion(windows: bool, proveedor: str = "claude-code") -> str:
+    if proveedor == "antigravity":
+        return "Inicia sesión con agy login en PowerShell. Las conversaciones siguen en pendiente/."
     detalle = (
         " en PowerShell (es el claude.exe de Windows, con un inicio de sesión aparte del de la app de Claude)."
         if windows
@@ -2742,7 +2876,7 @@ def comprobar_sesion_agente(
     return interpretar_auth_status(salida), salida
 
 
-def guardar_sesion_agente(base: Path, estado_sesion: str, *, windows: bool) -> None:
+def guardar_sesion_agente(base: Path, estado_sesion: str, *, windows: bool, proveedor: str = "claude-code") -> None:
     valor: Dict[str, Any] = {
         "schema": ESQUEMA_SESION_AGENTE,
         "estado": estado_sesion,
@@ -2751,7 +2885,8 @@ def guardar_sesion_agente(base: Path, estado_sesion: str, *, windows: bool) -> N
     }
     if estado_sesion == SESION_SIN:
         valor["error"] = ERROR_SIN_SESION
-        valor["mensaje"] = mensaje_sin_sesion(windows)
+        valor["proveedor"] = proveedor
+        valor["mensaje"] = mensaje_sin_sesion(windows, proveedor)
     try:
         escribir_json_atomico(base, ARCHIVO_SESION_AGENTE, valor)
     except (AutoingestaError, OSError) as exc:
@@ -2771,7 +2906,7 @@ def leer_sesion_agente(base: Path) -> Dict[str, Any]:
     if isinstance(bruto.get("en"), str):
         resultado["sesion_agente_en"] = bruto["en"]
     if bruto["estado"] == SESION_SIN:
-        resultado["sesion_agente_mensaje"] = mensaje_sin_sesion(bruto.get("windows") is True)
+        resultado["sesion_agente_mensaje"] = mensaje_sin_sesion(bruto.get("windows") is True, bruto.get("proveedor", "claude-code"))
     return resultado
 
 
@@ -2828,7 +2963,30 @@ def procesar_elemento(
 ) -> str:
     """Procesa un elemento de ``pendiente/``. Devuelve su estado final."""
 
-    meta = mover_elemento(base, identificador, PENDIENTE, PROCESANDO)
+    if config["proveedor"] == "antigravity":
+        bloqueo = base / BLOQUEO_CAPTURA
+        if not tomar_bloqueo(bloqueo, espera=ESPERA_BLOQUEO_CAPTURA_FINAL, obsoleto=OBSOLETO_BLOQUEO_CAPTURA):
+            return PENDIENTE
+        try:
+            if not (base / PENDIENTE / (identificador + ".json")).exists():
+                return "descartado"
+            meta = leer_metadatos(base, PENDIENTE, identificador)
+            # Si el hook se interrumpió después de publicar la versión nueva,
+            # aún puede quedar el par antiguo. Solo procesa la parte vigente.
+            ultima = cargar_sesiones(base).get(meta["session_id"])
+            if (isinstance(ultima, dict) and ultima.get("partes") == meta["parte"]
+                    and id_valido(ultima.get("ultimo_id")) and ultima["ultimo_id"] != identificador
+                    and estado_de_elemento(base, ultima["ultimo_id"]) is not None):
+                for extension in (".json", ".md"):
+                    (base / PENDIENTE / (identificador + extension)).unlink(missing_ok=True)
+                return "descartado"
+            meta = mover_elemento(base, identificador, PENDIENTE, PROCESANDO, metadatos=meta)
+        finally:
+            soltar_bloqueo(bloqueo)
+    else:
+        meta = mover_elemento(base, identificador, PENDIENTE, PROCESANDO)
+    if meta.get("proveedor", "claude-code") != config["proveedor"]:
+        raise AutoingestaError("PROVIDER_MISMATCH", "el elemento pertenece a otro proveedor")
     if sesion_excluida(base, meta.get("session_id")):
         _descartar_procesando(base, identificador)
         registrar(base, f"descartado {identificador}: la sesión pidió no guardarse")
@@ -2852,6 +3010,7 @@ def procesar_elemento(
 
     validar_comando_agente(config, environ)
     windows = modo_windows(config, environ)
+    es_agy = config["proveedor"] == "antigravity"
     # En modo Windows el directorio de trabajo va en el disco de Windows, para
     # que claude.exe pueda usarlo como carpeta actual.
     temporal = str(temporal_windows(config, environ)) if windows else None
@@ -2876,10 +3035,9 @@ def procesar_elemento(
         # El agente puede lanzarse: una parada anterior por un error de
         # configuración ya está resuelta.
         borrar_parada(base)
-        registrar(
-            base,
-            f"agente {identificador} operation_id {operation_id}" + (" (claude.exe de Windows)" if windows else ""),
-        )
+        nombre = "agy.exe" if es_agy else "claude.exe"
+        registrar(base, f"agente {identificador} operation_id {operation_id}" +
+                  (f" ({nombre} de Windows)" if windows else ""))
         limite = config["agente"]["timeout_segundos"]
         codigo, salida = lanzar_agente(
             comando,
@@ -2887,15 +3045,27 @@ def procesar_elemento(
             env=env,
             # En modo Windows el límite lo aplica el envoltorio; este es el respaldo.
             timeout=limite + MARGEN_TIEMPO_WINDOWS if windows else limite,
-            al_agotar=(lambda: terminar_claude_windows(operation_id, powershell=powershell)) if windows else None,
+            al_agotar=(lambda: terminar_claude_windows(operation_id, powershell=powershell)) if windows and not es_agy else None,
         )
         if windows and codigo == CODIGO_TIEMPO_AGOTADO_WINDOWS and salida.rstrip().endswith("AGENT_TIMEOUT"):
             codigo = None
     finally:
         shutil.rmtree(trabajo, ignore_errors=True)
+    if es_agy:
+        from .antigravity_ingesta import resolver
+
+        # En este adaptador agy no escribe en la bóveda. Respeta un cambio
+        # legítimo de consentimiento hecho mientras se ejecutaba el modelo.
+        if control != _huellas_control(base):
+            _devolver_a_pendiente(base, identificador, "CONFIG_CHANGED")
+            return PENDIENTE
+        salida = resolver(raiz, base, meta, politica_sha, config["max_bytes_conversacion"], codigo, salida)
+        if _codigo_resultado(salida) == "SESSION_EXCLUDED":
+            _descartar_procesando(base, identificador)
+            return "descartado"
     registrar(base, f"salida del agente {identificador} (código {codigo}): {_cola(salida)}")
 
-    alterados = _restaurar_control(base, control)
+    alterados = [] if es_agy else _restaurar_control(base, control)
     if alterados:
         registrar(base, f"alerta {identificador}: el agente modificó {', '.join(alterados)}; se restauraron")
         meta["ultimo_error"] = "AUTOINGESTA_CONTROL_TAMPERED"
@@ -2920,12 +3090,16 @@ def procesar_elemento(
         return REVISION
     codigo_error = _codigo_de_salida(salida, codigo)
     sin_resultado = _LINEA_RESULTADO.search(salida) is None
-    if not sin_resultado:
+    if es_agy and codigo_error == ERROR_SIN_SESION:
+        _devolver_a_pendiente(base, identificador, ERROR_SIN_SESION)
+        guardar_sesion_agente(base, SESION_SIN, windows=True, proveedor="antigravity")
+        return ESTADO_SIN_SESION
+    if not sin_resultado and (not es_agy or codigo == 0):
         # Una línea RESULTADO la escribe el propio agente: tenía sesión. Así
         # desaparece el aviso de sesión vencida aunque el elemento falle por
         # otro motivo. Si auth status dice lo contrario, se corrige abajo.
         guardar_sesion_agente(base, SESION_OK, windows=windows)
-    if (codigo != 0 or sin_resultado) and codigo_error not in ("AGENT_TIMEOUT", "AGENT_UNAVAILABLE"):
+    if not es_agy and (codigo != 0 or sin_resultado) and codigo_error not in ("AGENT_TIMEOUT", "AGENT_UNAVAILABLE"):
         sesion, salida_auth = comprobar_sesion_agente(
             config, environ, raiz=raiz, windows=windows, temporal=temporal, powershell=powershell
         )
@@ -3020,13 +3194,19 @@ def ejecutar(
         raise AutoingestaError("AUTOINGESTA_NOT_CONFIGURED", "falta .vault-meta/autoingesta/config.json")
     if config["enabled"] is not True:
         return {"estado": "deshabilitada", "procesados": []}
-    reinicios = _esperar(base, float(esperar), time.sleep if dormir is None else dormir)
-
+    # Los Stop sucesivos comparten un único proceso durante la espera.
+    agy = config["proveedor"] == "antigravity"
+    pausa = time.sleep if dormir is None else dormir
+    reinicios = 0 if agy else _esperar(base, float(esperar), pausa)
     bloqueo = base / BLOQUEO_EJECUTOR
     if not tomar_bloqueo(bloqueo, espera=0, obsoleto=OBSOLETO_BLOQUEO_EJECUTOR):
         return {"estado": "ocupado", "procesados": []}
     procesados: List[Dict[str, str]] = []
     try:
+        if agy:
+            reinicios = _esperar(base, float(esperar), pausa)
+            if cargar_config(raiz) != config:
+                return {"estado": "configuracion_cambiada", "procesados": []}
         registrar(base, f"ejecutor iniciado (pid {os.getpid()})")
         recapturas = procesar_recapturas(raiz, base, env)
         recuperados = _recuperar_procesando(raiz, base)
@@ -3039,6 +3219,9 @@ def ejecutar(
             if not lote:
                 break
             for identificador in lote:
+                if config["proveedor"] == "antigravity" and config != cargar_config(raiz):
+                    detener = True
+                    break
                 intentados.add(identificador)
                 _renovar_bloqueo(bloqueo)
                 try:
@@ -3096,15 +3279,16 @@ def _leer_config_bruta(base: Path) -> Optional[Dict[str, Any]]:
 
 
 LINEA_EXCLUSION_GIT = ".raw/conversaciones/"
-_PRUEBA_IGNORADA = ".raw/conversaciones/claude-code/comprobacion.md"
+_PRUEBAS_GIT = (".raw/conversaciones/claude-code/comprobacion.md",
+                ".raw/conversaciones/antigravity/comprobacion.md")
 
 
-def _git_ignora(raiz: Path) -> Optional[bool]:
+def _git_ignora(raiz: Path, prueba: str) -> Optional[bool]:
     """True/False según ``git check-ignore``; None si git no está disponible."""
 
     try:
         corrida = subprocess.run(
-            ["git", "-C", str(raiz), "check-ignore", "-q", "--no-index", _PRUEBA_IGNORADA],
+            ["git", "-C", str(raiz), "check-ignore", "-q", "--no-index", prueba],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -3119,10 +3303,10 @@ def _git_ignora(raiz: Path) -> Optional[bool]:
     return None
 
 
-def _ignorada_sin_git(raiz: Path) -> bool:
+def _ignorada_sin_git(raiz: Path, prueba: str) -> bool:
     from .gitignore import GitignoreMatcher
 
-    if GitignoreMatcher(raiz).is_ignored(_PRUEBA_IGNORADA):
+    if GitignoreMatcher(raiz).is_ignored(prueba):
         return True
     try:
         datos = leer_acotado(raiz / ".git" / "info" / "exclude", 1024 * 1024)
@@ -3161,9 +3345,12 @@ def comprobar_git(vault: "str | os.PathLike[str] | Path", *, corregir: bool = Fa
         return {"estado": "sin_git"}
     if is_name_surrogate(info) or not stat.S_ISDIR(info.st_mode):
         return {"estado": "git_no_estandar", "aviso": "añade .raw/conversaciones/ a mano al exclude de Git"}
-    ignorada = _git_ignora(raiz)
-    if ignorada is None:
-        ignorada = _ignorada_sin_git(raiz)
+    for prueba in _PRUEBAS_GIT:
+        ignorada = _git_ignora(raiz, prueba)
+        if ignorada is None:
+            ignorada = _ignorada_sin_git(raiz, prueba)
+        if not ignorada:
+            break
     resultado: Dict[str, Any] = {"estado": "ignorado" if ignorada else "no_ignorado"}
     if not ignorada and corregir:
         directorio = raiz / ".git" / "info"
@@ -3199,6 +3386,9 @@ def activar(
     montaje: Optional[str] = None,
     ejecutar: Any = None,
     windows: bool = False,
+    proveedor: str = "claude-code",
+    instalar_hook: bool = False,
+    agy: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Crea (sin sobrescribir) ``config.json`` y ``politica.json`` y habilita la bóveda.
 
@@ -3224,8 +3414,17 @@ def activar(
     existente = directorio_autoingesta(raiz)
     bruto = _leer_config_bruta(existente) if existente is not None else None
     creada = bruto is None
+    es_agy = proveedor == "antigravity"
+    if es_agy and not windows:
+        raise AutoingestaError("AGENT_WINDOWS_UNAVAILABLE", "Antigravity requiere --windows y WSL")
+    if not es_agy and (instalar_hook or agy):
+        raise AutoingestaError("INVALID_AUTOINGESTA_CONFIG", "--instalar-hook y --agy requieren --proveedor antigravity")
+    if bruto is not None and bruto.get("proveedor", "claude-code") != proveedor:
+        raise AutoingestaError("PROVIDER_CONFLICT", "la bóveda ya tiene otro proveedor de autoingesta")
     if bruto is None:
         bruto = config_por_defecto()
+        if es_agy:
+            bruto.update(proveedor=proveedor, transcript_roots=[])
     bruto["enabled"] = True
     if ejecutar_automaticamente is not None:
         bruto["ejecutar_automaticamente"] = ejecutar_automaticamente
@@ -3240,7 +3439,7 @@ def activar(
     if windows and vault_windows is None:
         raise AutoingestaError(
             "AGENT_WINDOWS_UNAVAILABLE",
-            f"con Claude Code para Windows la bóveda debe estar en un disco de Windows "
+            f"con --windows la bóveda debe estar en un disco de Windows "
             f"({montaje_actual(montaje)}/<unidad>/...): {raiz}",
         )
     candidatas = [ruta_desde_windows(r, environ=env, montaje=montaje) for r in (raices_transcripciones or [])]
@@ -3249,12 +3448,32 @@ def activar(
     actual = list(agente.get("comando", CONFIG_POR_DEFECTO["agente"]["comando"]))
     agente_windows = None
     config_w: Optional[Tuple[Path, str]] = None
-    if windows:
-        if perfil is None:
-            raise AutoingestaError(
-                "AGENT_WINDOWS_UNAVAILABLE",
-                "no se pudo obtener la carpeta del perfil de Windows desde WSL (cmd.exe por interoperabilidad)",
-            )
+    hook_agy = None
+    if windows and perfil is None:
+        raise AutoingestaError(
+            "AGENT_WINDOWS_UNAVAILABLE",
+            "no se pudo obtener la carpeta del perfil de Windows desde WSL (cmd.exe por interoperabilidad)",
+        )
+    if es_agy:
+        from .antigravity import HOSTS, instalar_hook as instalar_hook_agy, preparar_hook
+
+        assert perfil is not None and vault_windows is not None
+        candidatas.extend(str(perfil / ".gemini" / host / "brain") for host in HOSTS)
+        candidatos = [perfil / "AppData/Local/agy/bin/agy.exe", perfil / ".gemini/bin/agy.exe"]
+        if agy:
+            candidatos = [Path(ruta_desde_windows(agy, environ=env, montaje=montaje))]
+        elif not creada:
+            candidatos = [Path(actual[0])]
+        exe = next((p for p in candidatos if p.is_file() and p.name.lower() == "agy.exe"
+                    and ruta_a_windows(p, montaje=montaje)), None)
+        if exe is None:
+            raise AutoingestaError("AGENT_WINDOWS_UNAVAILABLE", "instala Antigravity CLI o indica --agy RUTA_A_AGY.EXE")
+        agente["comando"] = [str(exe)]
+        bruto["agente"] = agente
+        agente_windows = str(exe)
+        if instalar_hook:
+            hook_agy = preparar_hook(perfil, SCRIPT_CLI, vault_windows, montaje)
+    elif windows:
         config_w = config_claude_windows(env, montaje=montaje, ejecutar=ejecutar)
         candidatas.append(str(perfil / ".claude" / "projects"))
         if config_w is not None:
@@ -3317,13 +3536,17 @@ def activar(
     ]
     if perfil is not None:
         revisar.append((f"Edit({_ruta_regla(perfil)}/**)", perfil, "la carpeta del perfil de Windows", True))
-    for regla, ruta, que, patron in revisar:
-        comprobar_regla(regla, ruta, que, patron=patron)
+    if es_agy:
+        validar_comando_agente(completa, env)
+    else:
+        for regla, ruta, que, patron in revisar:
+            comprobar_regla(regla, ruta, que, patron=patron)
     # Solo ahora, con todo comprobado, se crea la carpeta de la autoingesta.
     base = directorio_autoingesta(raiz, crear=True)
     assert base is not None
     for estado in ESTADOS:
         directorio_estado(base, estado, crear=True)
+    info_hook = instalar_hook_agy(perfil, hook_agy) if hook_agy else None
     escribir_json_atomico(base, ARCHIVO_CONFIG, bruto)
     politica_creada = not os.path.lexists(ruta_politica(base))
     if politica_creada:
@@ -3377,6 +3600,15 @@ def activar(
             )
         if agente_windows is not None:
             resultado["agente_windows"] = agente_windows
+    if es_agy:
+        resultado["proveedor"] = proveedor
+        resultado["settings_windows"] = perfil_w + r"\.gemini\config\hooks.json"
+        resultado.pop("env_recomendado")
+        resultado["hook"] = info_hook
+        resultado["siguiente_paso"] = (
+            "Abre una conversación nueva en Antigravity. Comprueba el resultado con autoingesta estado."
+            if info_hook else "Repite la activación con --instalar-hook para permitir el guardado desde Antigravity."
+        )
     if mensajes:
         resultado["mensajes"] = mensajes
     return resultado
@@ -3418,6 +3650,7 @@ def estado(vault: "str | os.PathLike[str] | Path") -> Dict[str, Any]:
     resultado: Dict[str, Any] = {
         "enabled": bool(config and config["enabled"] is True),
         "configurada": config is not None,
+        "proveedor": config["proveedor"] if config else None,
         "vault": str(raiz),
         "contadores": contar_elementos(base),
         "ultimo_error": _ultimo_error(base),
