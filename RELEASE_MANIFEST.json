@@ -70,8 +70,8 @@
     {
       "mode": "0644",
       "path": ".github/workflows/e2e-windows.yml",
-      "sha256": "4a1b5e6d58968bb616389f527c7f28f2ce7c25b9db1e7e4784f94de9c13cbec1",
-      "size": 4919
+      "sha256": "afbd7073f55e5821220822c14a6765af310dabd8798f020d38662a18c9e61a7e",
+      "size": 5188
     },
     {
       "mode": "0644",
@@ -106,8 +106,8 @@
     {
       "mode": "0644",
       "path": "CHANGELOG.md",
-      "sha256": "e596fa5549ffcc248574ec499f199de3d44794cd73211e43222756e9cb58401a",
-      "size": 59595
+      "sha256": "af529ce0716edece1575e56dd2670fa66db68de46473e8a344945f8c077f8a5e",
+      "size": 59902
     },
     {
       "mode": "0644",
@@ -154,14 +154,14 @@
     {
       "mode": "0644",
       "path": "PRIVACY.md",
-      "sha256": "39c41d1398b8b5a96685f48c24c93d75a0b54bd920a0cebac72ad2f8179f0668",
-      "size": 4382
+      "sha256": "ca322ab88ae20e9302b85653bbca1edd86a1c748233e0e32054385149fb053fe",
+      "size": 5016
     },
     {
       "mode": "0644",
       "path": "README.md",
-      "sha256": "707371a43b894c6e14126388f3bfe96107d60c30db48a589cd419bff1a77bd2d",
-      "size": 26400
+      "sha256": "7a6c1331ff7b53d9f132a607f5a36aba0a44704910a8e30fafc10acaa6dd96d4",
+      "size": 26627
     },
     {
       "mode": "0644",
@@ -303,6 +303,18 @@
     },
     {
       "mode": "0644",
+      "path": "claude_obsidian/antigravity.py",
+      "sha256": "e1eb00103f8869a400ac1e26e60a4bdd35fd8acf93c7ffbff7738187802ef32f",
+      "size": 5035
+    },
+    {
+      "mode": "0644",
+      "path": "claude_obsidian/antigravity_ingesta.py",
+      "sha256": "6e60daceaacd964ed027888c36b00553c0883dd65b1e79e761a25ca7915a6943",
+      "size": 10764
+    },
+    {
+      "mode": "0644",
       "path": "claude_obsidian/artifacts.py",
       "sha256": "a46401568febc8f5da497e537b20813a1d30d51649409a33a638acc315cebd7e",
       "size": 6755
@@ -310,8 +322,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/autoingesta.py",
-      "sha256": "77e0ac9ecf9403304109fa69a6afe6cdf05adb796a5f0ea5457e5542514a8a39",
-      "size": 143170
+      "sha256": "9e80516ec8519bce16640d85f91e9e6069c30918879e8fefdcda106e2b718726",
+      "size": 156884
     },
     {
       "mode": "0644",
@@ -340,8 +352,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/cli.py",
-      "sha256": "3643f0ea7eaf4638030ff668c04a24f6bc0358011cd2ca4e35c64f33d27c2837",
-      "size": 61680
+      "sha256": "b28d4889b879550918b8a595c6711db039852d7c04f3f84571ee661b260e1d3c",
+      "size": 62104
     },
     {
       "mode": "0644",
@@ -352,8 +364,8 @@
     {
       "mode": "0644",
       "path": "claude_obsidian/conversation.py",
-      "sha256": "f5aaa59b00a53b1c9693b4ab3c414b98843f28b516309e5bd7edc0248f655099",
-      "size": 22051
+      "sha256": "0abe2a345b78a35e306ed5f8c45f0e8d5fd7fef0632b086cb25ef96ce25901f1",
+      "size": 23685
     },
     {
       "mode": "0644",
@@ -543,9 +555,15 @@
     },
     {
       "mode": "0644",
+      "path": "docs/antigravity-windows.md",
+      "sha256": "4beeb4b91e8ef1d4ee07adfcd22aa677195442c1befeaa93f310cd9e70cc0976",
+      "size": 6957
+    },
+    {
+      "mode": "0644",
       "path": "docs/autoingesta.md",
-      "sha256": "a726fc321b6d5a2118025ca935c3e4bf74e37a45452c95d5a1cafc87837523d3",
-      "size": 26014
+      "sha256": "ef31b32fcc13b2bec2ed390a45b427334c4f853e35397c3e2b6fbba13d976a62",
+      "size": 26268
     },
     {
       "mode": "0644",
@@ -568,8 +586,8 @@
     {
       "mode": "0644",
       "path": "docs/instalacion-con-ia.md",
-      "sha256": "73b5fa1107d923480e6d36f8ba48e5d0eb207495c3ffbf9fb93aa56794aace21",
-      "size": 164329
+      "sha256": "f43fd930909a01ec52be24d36c25ffa407e1cffc30921403f0575451cf132729",
+      "size": 166572
     },
     {
       "mode": "0644",
@@ -1125,6 +1143,12 @@
     },
     {
       "mode": "0644",
+      "path": "tests/e2e_windows/agy_falso.cs",
+      "sha256": "0829167f95b4affbf6ef72ec5656eff923b5b462c7608e1ecb5ef6cd49386fc9",
+      "size": 1368
+    },
+    {
+      "mode": "0644",
       "path": "tests/e2e_windows/armar_paquete.py",
       "sha256": "16863915b9eaf98a3c5fd5f3a6f43d21e81905a703d61decc47ae49afd09a274",
       "size": 10746
@@ -1138,8 +1162,8 @@
     {
       "mode": "0644",
       "path": "tests/e2e_windows/e2e.ps1",
-      "sha256": "8803019e207bcb05d5c2a2a7e758f9d105563ed907735f3a482b8cbbfa7e5a89",
-      "size": 63532
+      "sha256": "3ff3e6a80685a167f01dd172db09ce2b61ba92a5b4758dd4988ab4255fb12fa1",
+      "size": 66897
     },
     {
       "mode": "0644",
@@ -1380,6 +1404,12 @@
       "path": "tests/test_allocate_address.sh",
       "sha256": "bb55bb7acebdc9ba4b6f70a953886194e44a5381d32843bfc54973b468d6ea74",
       "size": 840
+    },
+    {
+      "mode": "0644",
+      "path": "tests/test_antigravity.py",
+      "sha256": "b11d541c8bb4d87036c2448797bbd2e6a7f3c16d8b92b4d9645786546807afe3",
+      "size": 14792
     },
     {
       "mode": "0644",
@@ -1673,6 +1703,6 @@
     }
   },
   "schema_version": 1,
-  "source_commit": "910ef5c8bfe186e182fbc3d9e1e4a151fa352292",
-  "source_date_epoch": 1797871147
+  "source_commit": "93bf266b02b433465b8b159d36ec6956f5e7a0b7",
+  "source_date_epoch": 1797941658
 }
